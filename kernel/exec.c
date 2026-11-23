@@ -891,10 +891,14 @@ dword_t sys_execve(addr_t filename_addr, addr_t argv_addr, addr_t envp_addr) {
                 "--no-lazy",
                 "--max-old-space-size=512",
             };
-            // Conditionally inject --require for polyfill files that exist in guest fs
+            // Conditionally inject --require for polyfill files that exist in guest fs.
+            // NOTE: each arg is inserted right after argv[0], so the LAST entry here
+            // ends up FIRST in the final argv — list fetch-polyfill first so that
+            // wasm-polyfill (which defines the WebAssembly shim fetch-polyfill
+            // checks for) loads before it, per the "must load first" requirement.
             static const char *optional_requires[] = {
-                "--require=/lib/wasm-polyfill.js",    // WebAssembly shim (must load first)
                 "--require=/lib/fetch-polyfill.js",   // fetch() via native http/https
+                "--require=/lib/wasm-polyfill.js",    // WebAssembly shim (must load first)
             };
             const char *inject_args[8]; // base args + optional requires
             size_t inject_count = 0;

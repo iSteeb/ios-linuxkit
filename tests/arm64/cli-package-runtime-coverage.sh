@@ -262,6 +262,49 @@ sed -n '1,20p' /tmp/cli-package-runtime-coverage/probe.out 2>/dev/null || true
 exit 1
 EOF
     chmod +x "$dir/smoke-bin.sh"
+    # Regression probe for the exec-coerced Node polyfills: fetch() must
+    # preserve Authorization headers from Headers instances and Request
+    # objects. The old fetch-polyfill dropped them (Object.assign on a
+    # Headers instance copies nothing), which 401'd every provider request
+    # (pi, claude-code, codex) under --jitless. Runs through plain `node` so
+    # the kernel's real argv coercion path is exercised.
+    cat >"$dir/fetch-header-probe.js" <<'EOF'
+"use strict";
+const http = require("http");
+const server = http.createServer((req, res) => {
+    let body = "";
+    req.on("data", (c) => { body += c; });
+    req.on("end", () => {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ auth: req.headers.authorization || null, body }));
+    });
+});
+server.listen(0, "127.0.0.1", async () => {
+    const port = server.address().port;
+    const fail = (m) => { console.error("FAIL: " + m); process.exit(1); };
+    try {
+        let r = await fetch("http://127.0.0.1:" + port + "/", {
+            method: "POST",
+            headers: new Headers({ "Authorization": "Bearer hdr-inst" }),
+            body: "x",
+        });
+        let j = await r.json();
+        if (j.auth !== "Bearer hdr-inst") fail("Headers instance dropped: " + j.auth);
+        r = await fetch(new Request("http://127.0.0.1:" + port + "/", {
+            method: "POST",
+            headers: { "Authorization": "Bearer via-request" },
+            body: "y",
+        }));
+        j = await r.json();
+        if (j.auth !== "Bearer via-request") fail("Request object dropped: " + j.auth);
+        console.log("PASS: fetch preserves Authorization headers");
+        server.close();
+        process.exit(0);
+    } catch (e) {
+        fail(e && e.message);
+    }
+});
+EOF
     push_tree "$dir" "$GUEST_WORK/helper"
 }
 
@@ -404,6 +447,7 @@ run_lane() {
 
     if want_package_manager npm || want_package_manager bun; then
         run_test base "node version" "node --version"
+        run_test base "node polyfill fetch keeps auth headers" "node '$GUEST_WORK/helper/fetch-header-probe.js'"
     fi
     if want_package_manager npm; then
         run_test base "npm version" "npm --version"

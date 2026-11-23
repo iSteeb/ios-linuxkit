@@ -360,8 +360,16 @@ globalThis.WebAssembly = {
       return instance;
     return { module: fakeModule, instance };
   },
-  Module: function() {},
-  Instance: function() {},
+  // Constructor API: some consumers (including Node's bundled undici in recent
+  // versions) instantiate via `new WebAssembly.Instance(new WebAssembly.Module(bytes), imports)`
+  // and read `.exports.llhttp_alloc` synchronously. The old stubs returned
+  // `{}`, so `instance.exports` was undefined and fetch failed with
+  // "Cannot read properties of undefined (reading 'llhttp_alloc')".
+  Module: function(bytes) { this.__bytes = bytes; },
+  Instance: function(mod, importObj) {
+    if (importObj && importObj.env) envCallbacks = importObj.env;
+    this.exports = wasmExports;
+  },
   Memory: function(desc) {
     return memory;
   },
