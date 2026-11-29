@@ -1,7 +1,11 @@
-Welcome to ios-linuxkit.
+Welcome to termulator.
 
-This root filesystem is based on Alpine Linux. The Alpine Wiki contains
-how-to guides and system administration notes:
+This is a complete Alpine Linux aarch64 userland running on your device,
+built on iSH (https://github.com/ish-app/ish) and ios-linuxkit
+(https://github.com/iSteeb/ios-linuxkit). The kernel interface is native;
+user-space ARM64 code runs through the on-device interpreter.
+
+Alpine Linux wiki and system administration notes:
 https://wiki.alpinelinux.org/
 
 You may change this message by editing /etc/motd.
