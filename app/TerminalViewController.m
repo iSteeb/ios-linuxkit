@@ -7,6 +7,7 @@
 
 #import "TerminalViewController.h"
 #import "AppDelegate.h"
+#import "Roots.h"
 #import "TerminalView.h"
 #import "BarButton.h"
 #import "ArrowBarButton.h"
@@ -73,8 +74,14 @@
         NSString *subtitle = [NSString stringWithFormat:@"error code %d", bootError];
         if (bootError == _EINVAL)
             subtitle = [subtitle stringByAppendingString:@"\n(try reinstalling the app, see release notes for details)"];
+        // Surface the underlying cause when the filesystem could not be set up
+        // (a fresh-install import failure). Without this the alert would only
+        // say "error code 22" and the real failure would be invisible.
+        NSError *importError = [Roots instance].importError;
+        if (importError != nil)
+            subtitle = [NSString stringWithFormat:@"The Linux filesystem could not be created on first launch.\n\n%@\n\nReinstalling the app usually fixes this.", importError.localizedDescription];
         [self showMessage:message subtitle:subtitle];
-        NSLog(@"boot failed with code %d", bootError);
+        NSLog(@"boot failed with code %d (import error: %@)", bootError, importError);
     }
 #endif
 
@@ -170,6 +177,11 @@
     int err = [self startSession];
     if (err < 0) {
         NSLog(@"could not start session: %d", err);
+        // If the kernel never booted because the filesystem could not be set up,
+        // explain that instead of a bare errno (the boot-failure alert with the
+        // underlying cause is shown by -viewDidLoad).
+        if ([AppDelegate bootError] < 0)
+            return;
         [self showMessage:@"could not start session"
                  subtitle:[NSString stringWithFormat:@"error code %d", err]];
     }
@@ -186,6 +198,16 @@
 }
 
 - (int)startSession {
+#if !ISH_LINUX
+    // If the kernel never booted (e.g. the default root could not be imported
+    // on a fresh install), there is no init to become a child of: calling
+    // become_new_init_child() would hit a C assert (always live) and abort.
+    // The boot error has already been surfaced by viewDidLoad; do nothing.
+    if ([AppDelegate bootError] < 0) {
+        NSLog(@"not starting session: boot failed with %d", [AppDelegate bootError]);
+        return _EINVAL;
+    }
+#endif
     NSArray<NSString *> *command = UserPreferences.shared.launchCommand;
     if (command.count == 0) {
         NSLog(@"terminal session launch command is empty");

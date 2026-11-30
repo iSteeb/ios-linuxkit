@@ -23,6 +23,10 @@ NS_ASSUME_NONNULL_BEGIN
 @property (readonly) NSOrderedSet<NSString *> *roots;
 @property NSString *defaultRoot;
 @property (readonly) BOOL wantsVersionFile;
+// Non-nil when the default root could not be imported on a fresh install.
+// The app refuses to boot the kernel in that state (it would crash in guest
+// init) and shows this error instead.
+@property (readonly, nullable) NSError *importError;
 - (NSURL *)rootUrl:(NSString *)name;
 - (BOOL)importRootFromArchive:(NSURL *)archive name:(NSString *)name error:(NSError **)error progressReporter:(id<ProgressReporter> _Nullable)progress;
 - (BOOL)exportRootNamed:(NSString *)name toArchive:(NSURL *)archive error:(NSError **)error progressReporter:(id<ProgressReporter> _Nullable)progress;

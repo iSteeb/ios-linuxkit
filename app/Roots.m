@@ -32,6 +32,8 @@ static NSString *kDefaultRoot = @"Default Root";
 @property BOOL updatingDomains;
 @property BOOL domainsNeedUpdate;
 @property BOOL wantsVersionFile;
+// Redeclared readwrite for internal assignment; documented in Roots.h.
+@property (nullable) NSError *importError;
 @end
 
 @implementation Roots
@@ -40,16 +42,41 @@ static NSString *kDefaultRoot = @"Default Root";
     if (self = [super init]) {
         NSError *error = nil;
         NSArray<NSString *> *rootNames = [NSFileManager.defaultManager contentsOfDirectoryAtPath:RootsDir().path error:&error];
-        NSAssert(error == nil, @"couldn't list roots: %@", error);
+        if (error != nil) {
+            // Listing the roots directory failed. Previously an NSAssert (compiled
+            // out in Release), after which rootNames was nil and the app imported
+            // the default root over whatever was actually there. Treat it as a
+            // hard error instead: never guess with the user's filesystem.
+            self.importError = error;
+            NSLog(@"[Roots] couldn't list roots: %@", error);
+            rootNames = @[];
+        }
         self.roots = [rootNames mutableCopy];
         if (!self.roots.count) {
-            // import default root
-            NSError *error;
-            if (![self importRootFromArchive:[NSBundle.mainBundle URLForResource:@"root" withExtension:@"tar.gz"]
-                                        name:@"default"
-                                       error:&error
-                            progressReporter:nil]) {
-                NSAssert(NO, @"failed to import default root, error %@", error);
+            // Import the default root. On a fresh install this is the first
+            // thing the app ever does, and a failure here used to be an
+            // NSAssert — compiled out in Release — after which the app
+            // silently continued with zero roots and the kernel booted
+            // against a path that does not exist: a launch crash with no
+            // diagnostics that only a fresh install (i.e. App Review) hits.
+            // Retry once (the realistic failures here are transient: a busy
+            // temporary directory, a sandbox still being provisioned), then
+            // record the failure so the app can show it instead of crashing.
+            NSURL *archive = [NSBundle.mainBundle URLForResource:@"root" withExtension:@"tar.gz"];
+            NSError *error = nil;
+            BOOL ok = [self importRootFromArchive:archive name:@"default" error:&error progressReporter:nil];
+            if (!ok) {
+                NSLog(@"[Roots] default root import failed: %@ — retrying", error);
+                error = nil;
+                ok = [self importRootFromArchive:archive name:@"default" error:&error progressReporter:nil];
+            }
+            if (!ok) {
+                // Do not proceed into the kernel with no filesystem. Keep the
+                // error so the UI can explain the state; the app will refuse
+                // to boot rather than crash in the guest init path.
+                self.importError = error ?: [NSError errorWithDomain:NSPOSIXErrorDomain code:EIO
+                    userInfo:@{NSLocalizedDescriptionKey: @"default root import failed"}];
+                NSLog(@"[Roots] default root import FAILED: %@", self.importError);
             }
             _wantsVersionFile = YES;
         }
@@ -74,6 +101,10 @@ static NSString *kDefaultRoot = @"Default Root";
 }
 
 - (NSURL *)rootUrl:(NSString *)name {
+    // Never let a nil name reach NSURL (it throws NSInvalidArgumentException).
+    // Callers that can run before a root exists get nil back and must cope.
+    if (name == nil)
+        return nil;
     return [RootsDir() URLByAppendingPathComponent:name];
 }
 

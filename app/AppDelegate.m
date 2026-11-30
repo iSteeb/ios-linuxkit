@@ -98,6 +98,19 @@ static int bootError;
 
 - (int)boot {
 #if !ISH_LINUX
+    // Refuse to boot without a filesystem. On a fresh install the default root
+    // is imported by +[Roots instance]; if that import fails there are zero
+    // roots and defaultRoot is nil, and the very next rootUrl: call throws
+    // NSInvalidArgumentException (nil path component) during launch — a
+    // crash before the first frame is drawn, with no diagnostics because the
+    // old NSAsserts are compiled out in Release. App Review sees exactly that
+    // on a device where the import fails. Check BEFORE touching the root.
+    Roots *roots = [Roots instance];
+    if (roots.importError != nil || roots.roots.count == 0) {
+        NSLog(@"refusing to boot: no usable filesystem (import error: %@, roots: %lu)",
+              roots.importError, (unsigned long) roots.roots.count);
+        return _EINVAL;
+    }
 #ifdef ISH_AOT_BOOTSTRAP
 #if !defined(ISH_JIT) || !defined(ISH_JIT_NO_EMIT)
 #error AOT bootstrap requires matching native/no-emitter definitions
