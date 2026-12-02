@@ -53,6 +53,11 @@ struct rowcol {
 
 @property (nonatomic) BOOL scrollUpdateInFlight;
 @property (nonatomic) CGFloat pendingScrollTop;
+@property (nonatomic) BOOL wheelMode;                 // guest owns the screen (mouse reporting on)
+@property (nonatomic, strong, nullable) UIPanGestureRecognizer *wheelPan;
+@property (nonatomic) CGFloat wheelPanLastY;
+@property (nonatomic) CGFloat pendingWheelDelta;
+@property (nonatomic) BOOL wheelUpdateInFlight;
 @property (nonatomic, strong, nullable) CADisplayLink *autoscrollLink;
 @property (nonatomic) CGPoint autoscrollPoint;
 @property (nonatomic) CGFloat autoscrollVelocity;
@@ -105,6 +110,13 @@ struct rowcol {
     [singleTap requireGestureRecognizerToFail:doubleTap];
     singleTap.delegate = self;
     [self addGestureRecognizer:singleTap];
+    // Finger pans become mouse wheel events while a guest program owns the
+    // screen (mouse reporting on, e.g. inside tmux). Disabled otherwise.
+    UIPanGestureRecognizer *wheelPan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(wheelPanned:)];
+    wheelPan.delegate = self;
+    wheelPan.enabled = NO;
+    [self addGestureRecognizer:wheelPan];
+    self.wheelPan = wheelPan;
 #endif
 
     UserPreferences *prefs = UserPreferences.shared;
@@ -149,7 +161,7 @@ struct rowcol {
     }
 }
 
-static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight", @"newScrollTop", @"openLink", @"selectionRect", @"newOutput"};
+static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight", @"newScrollTop", @"openLink", @"selectionRect", @"newOutput", @"setWheelMode"};
 
 - (void)setTerminal:(Terminal *)terminal {
     if (_terminal) {
@@ -362,6 +374,12 @@ static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight",
         [self updateSelectionHandles:[message.body isKindOfClass:NSDictionary.class] ? message.body : nil];
     } else if ([message.name isEqualToString:@"newOutput"]) {
         [self showOutputPill];
+    } else if ([message.name isEqualToString:@"setWheelMode"]) {
+        // A guest program (tmux `mouse on`, vim mouse=a) switched the terminal
+        // to mouse reporting: it owns the screen, so panning must become wheel
+        // events instead of scrollback scrolling (see wheelPanned:).
+        self.wheelMode = [message.body isKindOfClass:NSNumber.class] && [message.body boolValue];
+        [self syncWheelMode];
     }
 }
 
@@ -389,6 +407,52 @@ static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight",
         weakSelf.scrollUpdateInFlight = NO;
         if (weakSelf.pendingScrollTop != top)
             [weakSelf flushScrollUpdate];
+    }];
+}
+
+// ── Guest-owned screen: finger pan → mouse wheel ───────────────────────
+// While the guest enables mouse reporting (tmux `mouse on`, vim mouse=a),
+// the terminal is in alternate-screen land with no scrollback to pan, so
+// the scroll view is disabled and this pan recognizer translates drags
+// into wheel deltas for the webview bridge (exports.nativeWheel), which
+// synthesizes SGR mouse sequences into the pty input.
+- (void)syncWheelMode {
+    self.wheelPan.enabled = self.wheelMode && !self.selectionDragMode;
+    self.scrollbarView.scrollEnabled = !self.wheelMode;
+}
+
+- (void)wheelPanned:(UIPanGestureRecognizer *)gesture {
+    if (!self.wheelMode || self.selectionDragMode || self.terminal == nil || self.terminal.webView == nil)
+        return;
+    if (gesture.state == UIGestureRecognizerStateBegan)
+        self.wheelPanLastY = 0;
+    if (gesture.state != UIGestureRecognizerStateChanged && gesture.state != UIGestureRecognizerStateEnded)
+        return;
+    CGFloat translation = [gesture translationInView:self].y;
+    CGFloat delta = translation - self.wheelPanLastY;
+    self.wheelPanLastY = translation;
+    if (delta == 0)
+        return;
+    self.pendingWheelDelta += delta;
+    if (!self.wheelUpdateInFlight)
+        [self flushWheelUpdate];
+}
+
+// Same one-in-flight coalescing as flushScrollUpdate: newest accumulated
+// delta wins. JS quantizes deltas into whole wheel ticks and carries the
+// remainder, so coalescing loses nothing.
+- (void)flushWheelUpdate {
+    if (self.terminal == nil || self.terminal.webView == nil)
+        return;
+    self.wheelUpdateInFlight = YES;
+    CGFloat delta = self.pendingWheelDelta;
+    self.pendingWheelDelta = 0;
+    CGPoint loc = [self.wheelPan locationInView:self.terminal.webView];
+    __weak typeof(self) weakSelf = self;
+    [self.terminal.webView evaluateJavaScript:[NSString stringWithFormat:@"exports.nativeWheel(%f, %f, %f)", delta, loc.x, loc.y] completionHandler:^(id result, NSError *error) {
+        weakSelf.wheelUpdateInFlight = NO;
+        if (weakSelf.pendingWheelDelta != 0)
+            [weakSelf flushWheelUpdate];
     }];
 }
 
@@ -557,7 +621,9 @@ static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight",
         NSString *script = [NSString stringWithFormat:@"exports.moveSelectionEndpoint('%@',%f,%f)", side, point.x, point.y];
         [self.terminal.webView evaluateJavaScript:script completionHandler:nil];
     } else {
-        self.scrollbarView.scrollEnabled = YES;
+        // Restore per the current mode: tmux/vim mouse mode keeps the scroll
+        // view off (pan = wheel events), normal mode re-enables panning.
+        self.scrollbarView.scrollEnabled = !self.wheelMode;
         [self hideSelectionLoupe];
         [self stopAutoscroll];
         if (gesture.state == UIGestureRecognizerStateEnded)

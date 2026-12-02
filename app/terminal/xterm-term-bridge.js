@@ -9,7 +9,99 @@
  * the xterm.js renderer instead of Ghostty WebGL/Canvas2D.
  */
 
-(async () => {
+// ── Pure helpers: mouse-mode tracking + wheel synthesis (testable) ────────
+// The app owns every touch: native pan scrolls the normal-buffer scrollback.
+// Full-screen guest programs (tmux, vim) switch to the alternate screen — no
+// scrollback exists — and enable mouse reporting (DECSET 1000/1002/1003,
+// usually with SGR 1006). Terminals deliver finger/trackpad pans to those
+// programs as mouse wheel events; this bridge does the same by synthesizing
+// SGR wheel sequences into the input stream, so tmux's `mouse on` (copy-mode
+// scrolling) and vim's mouse scrolling work from touch.
+
+/** Creates a DECSET mouse-mode tracker fed from the pty output stream. */
+function createMouseModeTracker(onChange) {
+    let tracking = false; // DECSET 1000/1002/1003 (any mouse tracking)
+    let sgr = false;      // DECSET 1006 (SGR encoding — required for wheel)
+    let carry = [];       // bytes of a possibly-split ESC [ ? ... h/l tail
+
+    function report() {
+        onChange(tracking, sgr);
+    }
+
+    function feedByteState(b, params, final) {
+        let affects = false;
+        for (const p of params) {
+            const v = parseInt(p, 10);
+            if (v === 1000 || v === 1002 || v === 1003) {
+                tracking = (final === 0x68); // 'h'
+                affects = true;
+            } else if (v === 1006) {
+                sgr = (final === 0x68);
+                affects = true;
+            }
+        }
+        if (affects)
+            report();
+    }
+
+    function scan(chunk) {
+        const bytes = carry.concat(Array.from(chunk));
+        carry = [];
+        let i = 0;
+        while (i < bytes.length) {
+            if (bytes[i] !== 0x1b) {
+                i++;
+                continue;
+            }
+            // Prefix incomplete at chunk end (split between ESC and '[' etc.):
+            // keep the tail so the next chunk completes it.
+            if (i + 2 >= bytes.length) {
+                carry = bytes.slice(i).slice(0, 32);
+                return;
+            }
+            if (bytes[i + 1] !== 0x5b /* [ */ || bytes[i + 2] !== 0x3f /* ? */) {
+                i++;
+                continue;
+            }
+            let j = i + 3;
+            const paramsStart = j;
+            while (j < bytes.length && ((bytes[j] >= 0x30 && bytes[j] <= 0x39) || bytes[j] === 0x3b))
+                j++;
+            if (j >= bytes.length) {
+                // Escape split across write() chunks: keep the tail for the next one.
+                carry = bytes.slice(i).slice(0, 32);
+                return;
+            }
+            const final = bytes[j];
+            if (final === 0x68 /* h */ || final === 0x6c /* l */) {
+                const params = String.fromCharCode(...bytes.slice(paramsStart, j)).split(';');
+                if (params.some((p) => ['1000', '1002', '1003', '1006'].includes(p)))
+                    feedByteState(0, params, final);
+            }
+            i = j + 1;
+        }
+    }
+
+    return {
+        scan,
+        get tracking() { return tracking; },
+        get sgr() { return sgr; },
+        get pending() { return carry.length > 0; },
+    };
+}
+
+/** SGR-encoded wheel event (button 64 = up, 65 = down; 1-based cell coords). */
+function synthesizeWheelSequence(button, count, col, row) {
+    let seq = '';
+    for (let i = 0; i < count; i++)
+        seq += `\x1b[<${button};${col + 1};${row + 1}M`;
+    return seq;
+}
+
+if (typeof module !== 'undefined' && module.exports)
+    module.exports = { createMouseModeTracker, synthesizeWheelSequence };
+
+const __bootXtermBridge = async () => {
     'use strict';
 
     window.exports = {
@@ -19,6 +111,7 @@
         setFocused() {},
         scrollToBottom() {},
         newScrollTop() {},
+        nativeWheel() {},
         updateStyle() {},
         getCharacterSize: () => [0, 0],
         clearScrollback() {},
@@ -231,9 +324,27 @@
         return bytes;
     }
 
+    // ── Mouse-mode tracking: route native pan to guest wheel events ──────
+    // tmux/vim enable mouse reporting when they want wheel input; while it
+    // is active (with SGR), native switches from scrollview panning to a
+    // wheel-synthesizing pan recognizer (see TerminalView.m setWheelMode).
+    let mouseWheelMode = false;
+    const mouseTracker = createMouseModeTracker((tracking, sgr) => {
+        const enabled = tracking && sgr;
+        if (enabled !== mouseWheelMode) {
+            mouseWheelMode = enabled;
+            native.setWheelMode(enabled);
+        }
+    });
+    let wheelRemainder = 0;
+
     window.exports = {
         write(data) {
             const bytes = typeof data === 'string' ? latin1StringToBytes(data) : new Uint8Array(data);
+            // Scan also when a sequence split across chunks is pending in the
+            // tracker's carry: the continuation chunk itself may hold no ESC.
+            if (bytes.includes(0x1b) || mouseTracker.pending)
+                mouseTracker.scan(bytes);
             term.write(bytes, scheduleScrollSync);
             if (bytes.includes(0x1b))
                 syncApplicationCursor();
@@ -321,6 +432,36 @@
             nativeScrollRequest = {buffer, line, cellHeight};
             term.scrollToLine(line);
             scheduleScrollSync();
+        },
+        // Native pan while a guest program owns the screen (tmux mouse on,
+        // vim mouse=a): convert the pan into mouse wheel events. Fingers up
+        // (negative dy) = wheel up = scroll back through history.
+        nativeWheel(deltaY, x, y) {
+            if (!mouseWheelMode || !Number.isFinite(deltaY) || deltaY === 0)
+                return;
+            const cell = getCellSize();
+            if (!cell.width || !cell.height)
+                return;
+            // One wheel tick per two cell heights of pan travel; the remainder
+            // carries sub-tick deltas so slow pans accumulate instead of rounding away.
+            const tickPx = Math.max(8, cell.height * 2);
+            wheelRemainder += deltaY;
+            let ticks = Math.trunc(wheelRemainder / tickPx);
+            if (ticks === 0)
+                return;
+            wheelRemainder -= ticks * tickPx;
+            if (wheelRemainder > tickPx)
+                wheelRemainder = tickPx;
+            else if (wheelRemainder < -tickPx)
+                wheelRemainder = -tickPx;
+            const button = ticks < 0 ? 64 : 65;
+            ticks = Math.abs(ticks);
+            // Cell under the touch point — multi-pane tmux layouts route the
+            // wheel to the pane the finger is over (SGR coords are 1-based).
+            const rect = terminalElement.getBoundingClientRect();
+            const col = Math.max(0, Math.min(term.cols - 1, Math.floor((x - rect.left) / cell.width)));
+            const row = Math.max(0, Math.min(term.rows - 1, Math.floor((y - rect.top) / cell.height)));
+            native.sendInput(synthesizeWheelSequence(button, ticks, col, row));
         },
         async updateStyle(newStyle) {
             styleState = {...styleState, ...normalizeStyleUpdate(newStyle)};
@@ -722,4 +863,6 @@
         return theme;
     }
 
-})();
+};
+if (typeof window !== 'undefined' && typeof document !== 'undefined')
+    __bootXtermBridge();

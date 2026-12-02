@@ -66,6 +66,7 @@
 - "bwrap: command not found" sandbox errors from bash tool are environmental; user opened sandbox on request. [TOOL]
 
 ## OUTCOMES
+- [2026-11-24] Node polyfix verified ON DEVICE (iPoke/ish): hot-deployed fixed /lib/fetch-polyfill.js + /lib/wasm-polyfill.js (no rebuild); `pi -p` on device → HEALTHY, exit 0, ~20s, no 401/noise/hang; pi TUI boots, renders status line, exits cleanly via /exit. glm-usage stale-ctx patch + pi-contain print-mode fix also deployed to /root/.pi. Kernel exec.c order fix + RootfsPatch v6 await next app build.
 - [2026-11-21] LinuxKit.app 2.6.1 (build 828) built from iSteeb/ios-linuxkit@d23ae89, installed + launched on iPhone Air iPoke. First boot extracts bundled Alpine 3.24.2 aarch64 rootfs.
 
 ## OUTCOMES (session 1, 2026-11-22)
