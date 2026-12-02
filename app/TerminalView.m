@@ -33,6 +33,59 @@ struct rowcol {
 }
 @end
 
+// Selection handle: a 44pt touch target whose grabber (line + knob) marks the
+// selection edge. The grabber can sit anywhere inside the box, so at a screen
+// edge the box stays fully on screen (reachable) while the knob stays on the
+// anchor. Armed (the endpoint taps and relative drags will move): accent
+// blue with a thicker knob; idle: lighter and thinner.
+@interface TerminalSelectionHandle : UIView
+@property (nonatomic, strong) UIView *line;
+@property (nonatomic, strong) UIView *knob;
+@property (nonatomic) CGPoint anchor; // selection edge, in the superview's coordinates
+@property (nonatomic) BOOL armed;
+@property (nonatomic) CGFloat grabberX; // grabber centre x in the handle's own coordinates
+@end
+
+@implementation TerminalSelectionHandle
+- (instancetype)initWithFrame:(CGRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        self.backgroundColor = UIColor.clearColor;
+        self.userInteractionEnabled = YES;
+        _line = [[UIView alloc] init];
+        _knob = [[UIView alloc] init];
+        [self addSubview:_line];
+        [self addSubview:_knob];
+        [self setArmed:NO];
+    }
+    return self;
+}
+- (void)setArmed:(BOOL)armed {
+    _armed = armed;
+    CGFloat lineW = armed ? 4 : 3;
+    CGFloat knobD = armed ? 18 : 14;
+    UIColor *tint = [UIColor.systemBlueColor colorWithAlphaComponent:armed ? 1 : 0.55];
+    self.line.backgroundColor = tint;
+    self.knob.backgroundColor = tint;
+    // Knob centre stays at (x, 33); the line's top (y = 4) marks the edge.
+    CGRect lineFrame = CGRectMake(22 - lineW / 2, 4, lineW, 24);
+    CGRect knobFrame = CGRectMake(22 - knobD / 2, 33 - knobD / 2, knobD, knobD);
+    self.line.frame = lineFrame;
+    self.knob.frame = knobFrame;
+    self.knob.layer.cornerRadius = knobD / 2;
+    [self layoutGrabber];
+}
+- (void)layoutGrabber {
+    // Keep the grabber centred on the anchor column (see setGrabberCenterX:).
+    CGFloat x = self.grabberX;
+    self.line.center = CGPointMake(x, CGRectGetMidY(self.line.frame));
+    self.knob.center = CGPointMake(x, 33);
+}
+- (void)setGrabberCenterX:(CGFloat)x {
+    self.grabberX = x;
+    [self layoutGrabber];
+}
+@end
+
 @interface TerminalView () <UIGestureRecognizerDelegate>
 
 @property (nonatomic) NSMutableArray<UIKeyCommand *> *keyCommands;
@@ -44,9 +97,17 @@ struct rowcol {
 @property UITextRange *markedRange;
 @property UITextRange *selectedRange;
 
-@property (nonatomic, strong, nullable) UIView *selectionStartHandle;
-@property (nonatomic, strong, nullable) UIView *selectionEndHandle;
+@property (nonatomic, strong, nullable) TerminalSelectionHandle *selectionStartHandle;
+@property (nonatomic, strong, nullable) TerminalSelectionHandle *selectionEndHandle;
 @property (nonatomic, strong, nullable) UIImpactFeedbackGenerator *selectionHaptic;
+@property (nonatomic, strong, nullable) UISelectionFeedbackGenerator *selectionTickFeedback;
+// Selection precision: the endpoint ('start'/'end') that taps and relative
+// drags move, the relative-drag recogniser, and the finger-to-anchor offset
+// kept while a handle is dragged directly (the knob never jumps under the finger).
+@property (nonatomic, strong, nullable) NSString *armedEndpoint;
+@property (nonatomic, strong, nullable) UIPanGestureRecognizer *selectionNudgePan;
+@property (nonatomic) CGPoint handleGrabOffset;
+@property (nonatomic) CGPoint nudgeLastTranslation;
 @property struct rowcol floatingCursor;
 @property CGSize floatingCursorSensitivity;
 @property CGSize actualFloatingCursorSensitivity;
@@ -117,6 +178,13 @@ struct rowcol {
     wheelPan.enabled = NO;
     [self addGestureRecognizer:wheelPan];
     self.wheelPan = wheelPan;
+    // Relative drag of the armed selection endpoint: one finger anywhere moves
+    // the endpoint by 1.5x its motion in cell units (see nudgePanned:).
+    UIPanGestureRecognizer *selectionNudgePan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(nudgePanned:)];
+    selectionNudgePan.delegate = self;
+    selectionNudgePan.enabled = NO;
+    [self addGestureRecognizer:selectionNudgePan];
+    self.selectionNudgePan = selectionNudgePan;
 #endif
 
     UserPreferences *prefs = UserPreferences.shared;
@@ -161,7 +229,7 @@ struct rowcol {
     }
 }
 
-static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight", @"newScrollTop", @"openLink", @"selectionRect", @"newOutput", @"setWheelMode"};
+static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight", @"newScrollTop", @"openLink", @"selectionRect", @"newOutput", @"setWheelMode", @"selectionTick"};
 
 // JSON string literal (quotes, backslashes and control characters escaped),
 // safe to inline into evaluateJavaScript.
@@ -382,6 +450,12 @@ static NSString *TerminalJSONString(NSString *string) {
         [self updateSelectionHandles:[message.body isKindOfClass:NSDictionary.class] ? message.body : nil];
     } else if ([message.name isEqualToString:@"newOutput"]) {
         [self showOutputPill];
+    } else if ([message.name isEqualToString:@"selectionTick"]) {
+        // The relative drag moved the endpoint by a cell: a light tick, so
+        // precision does not need the eyes.
+        if (self.selectionTickFeedback == nil)
+            self.selectionTickFeedback = [[UISelectionFeedbackGenerator alloc] init];
+        [self.selectionTickFeedback selectionChanged];
     } else if ([message.name isEqualToString:@"setWheelMode"]) {
         // A guest program owns scrolling — mouse reporting on (tmux `mouse on`,
         // vim mouse=a, htop) or the alternate screen without scrollback (less,
@@ -427,8 +501,10 @@ static NSString *TerminalJSONString(NSString *string) {
 // into wheel deltas for the webview bridge (exports.nativeWheel), which
 // synthesizes SGR mouse sequences into the pty input.
 - (void)syncWheelMode {
-    self.wheelPan.enabled = self.wheelMode && !self.selectionDragMode;
-    self.scrollbarView.scrollEnabled = !self.wheelMode;
+    // While an endpoint is armed, drags move it instead of scrolling.
+    BOOL armed = self.armedEndpoint != nil;
+    self.wheelPan.enabled = self.wheelMode && !self.selectionDragMode && !armed;
+    self.scrollbarView.scrollEnabled = !self.wheelMode && !armed;
 }
 
 - (void)wheelPanned:(UIPanGestureRecognizer *)gesture {
@@ -577,22 +653,41 @@ static NSString *TerminalJSONString(NSString *string) {
 
 #pragma mark - Selection handles and auto-copy
 
-- (UIView *)selectionHandleView {
+- (TerminalSelectionHandle *)selectionHandleView {
     // 44pt touch target, small visual: grabber line + knob at the bottom-center.
-    UIView *handle = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 44, 44)];
-    handle.backgroundColor = UIColor.clearColor;
-    handle.userInteractionEnabled = YES;
-    UIView *line = [[UIView alloc] initWithFrame:CGRectMake(20.5, 4, 3, 24)];
-    line.backgroundColor = UIColor.systemBlueColor;
-    line.layer.cornerRadius = 1.5;
-    UIView *knob = [[UIView alloc] initWithFrame:CGRectMake(15, 26, 14, 14)];
-    knob.backgroundColor = UIColor.systemBlueColor;
-    knob.layer.cornerRadius = 7;
-    [handle addSubview:line];
-    [handle addSubview:knob];
+    TerminalSelectionHandle *handle = [[TerminalSelectionHandle alloc] initWithFrame:CGRectMake(0, 0, 44, 44)];
     UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(dragSelectionHandle:)];
     [handle addGestureRecognizer:pan];
     return handle;
+}
+
+// Keeps the whole 44pt box on screen (so it stays grabbable at the edges) and
+// moves the grabber inside the box so the knob stays on the anchor.
+- (void)positionHandle:(TerminalSelectionHandle *)handle anchor:(CGPoint)anchor {
+    CGFloat left = MAX(0, MIN(self.bounds.size.width - 44, anchor.x - 22));
+    CGFloat top = MAX(0, MIN(self.bounds.size.height - 44, anchor.y));
+    handle.frame = CGRectMake(left, top, 44, 44);
+    handle.anchor = anchor;
+    [handle setGrabberCenterX:anchor.x - left];
+}
+
+// Arms an endpoint: taps and relative drags move it; it is drawn highlighted.
+// While armed, one-finger drags move the endpoint instead of scrolling (the
+// view follows the endpoint), so scrolling gestures are turned off.
+- (void)armEndpoint:(nullable NSString *)endpoint {
+    self.armedEndpoint = endpoint;
+    self.selectionStartHandle.armed = [endpoint isEqualToString:@"start"];
+    self.selectionEndHandle.armed = [endpoint isEqualToString:@"end"];
+    self.selectionNudgePan.enabled = endpoint != nil;
+    if (endpoint != nil) {
+        self.scrollbarView.scrollEnabled = NO;
+        self.wheelPan.enabled = NO;
+    } else {
+        self.scrollbarView.scrollEnabled = !self.wheelMode;
+        self.wheelPan.enabled = self.wheelMode && !self.selectionDragMode;
+    }
+    if (endpoint != nil && self.terminal.webView != nil)
+        [self.terminal.webView evaluateJavaScript:[NSString stringWithFormat:@"exports.setActiveEndpoint('%@'); exports.loupeForEndpoint('%@')", endpoint, endpoint] completionHandler:nil];
 }
 
 - (void)updateSelectionHandles:(NSDictionary *)info {
@@ -601,6 +696,7 @@ static NSString *TerminalJSONString(NSString *string) {
         [self.selectionEndHandle removeFromSuperview];
         self.selectionStartHandle = nil;
         self.selectionEndHandle = nil;
+        [self armEndpoint:nil];
         return;
     }
     if (self.selectionStartHandle == nil) {
@@ -610,6 +706,8 @@ static NSString *TerminalJSONString(NSString *string) {
         [self addSubview:self.selectionEndHandle];
         if (self.selectionHaptic == nil)
             self.selectionHaptic = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
+        if (self.armedEndpoint != nil)
+            [self armEndpoint:self.armedEndpoint];
     }
     CGFloat cellHeight = [info[@"cellHeight"] doubleValue];
     NSNumber *sx = info[@"sx"], *sy = info[@"sy"], *ex = info[@"ex"], *ey = info[@"ey"];
@@ -618,32 +716,66 @@ static NSString *TerminalJSONString(NSString *string) {
     WKWebView *webView = self.terminal.webView;
     CGPoint start = [webView convertPoint:CGPointMake(sx.doubleValue, sy.doubleValue + cellHeight) toView:self];
     CGPoint end = [webView convertPoint:CGPointMake(ex.doubleValue, ey.doubleValue + cellHeight) toView:self];
-    // The handle's visual anchor (knob, at the bottom-center of the 44pt box)
-    // sits at the selection edge.
-    self.selectionStartHandle.center = CGPointMake(start.x, start.y + 22);
-    self.selectionEndHandle.center = CGPointMake(end.x, end.y + 22);
+    // The grabber line's top (handle top + 4) sits at the selection edge.
+    [self positionHandle:self.selectionStartHandle anchor:CGPointMake(start.x, start.y)];
+    [self positionHandle:self.selectionEndHandle anchor:CGPointMake(end.x, end.y)];
 }
-
 - (void)dragSelectionHandle:(UIPanGestureRecognizer *)gesture {
     if (gesture.view == nil)
         return;
     BOOL isStart = gesture.view == self.selectionStartHandle;
-    CGPoint point = [gesture locationInView:self.terminal.webView];
+    NSString *side = isStart ? @"start" : @"end";
+    TerminalSelectionHandle *handle = isStart ? self.selectionStartHandle : self.selectionEndHandle;
+    CGPoint finger = [gesture locationInView:self.terminal.webView];
     if (gesture.state == UIGestureRecognizerStateBegan) {
-        self.scrollbarView.scrollEnabled = NO;
+        // Grab offset: the anchor keeps its distance from the finger instead
+        // of jumping under it, so the finger never covers the knob.
+        CGPoint anchorInWeb = [self.terminal.webView convertPoint:handle.anchor fromView:self];
+        self.handleGrabOffset = CGPointMake(anchorInWeb.x - finger.x, anchorInWeb.y - finger.y);
+        [self armEndpoint:side];
     }
     if (gesture.state == UIGestureRecognizerStateBegan || gesture.state == UIGestureRecognizerStateChanged) {
-        [self loupeTrackGesturePoint:point];
-        [self updateAutoscrollForPoint:[gesture locationInView:self] endpoint:isStart ? @"start" : @"end"];
-        NSString *side = isStart ? @"start" : @"end";
-        NSString *script = [NSString stringWithFormat:@"exports.moveSelectionEndpoint('%@',%f,%f)", side, point.x, point.y];
+        CGPoint anchor = CGPointMake(finger.x + self.handleGrabOffset.x, finger.y + self.handleGrabOffset.y);
+        [self.terminal.webView evaluateJavaScript:[NSString stringWithFormat:@"exports.updateLoupe(%f,%f,{x:%f,y:%f})", anchor.x, anchor.y, finger.x, finger.y] completionHandler:nil];
+        [self updateAutoscrollForPoint:[gesture locationInView:self] endpoint:side];
+        NSString *script = [NSString stringWithFormat:@"exports.moveSelectionEndpoint('%@',%f,%f)", side, anchor.x, anchor.y];
         [self.terminal.webView evaluateJavaScript:script completionHandler:nil];
     } else {
         // Restore per the current mode: tmux/vim mouse mode keeps the scroll
-        // view off (pan = wheel events), normal mode re-enables panning.
-        self.scrollbarView.scrollEnabled = !self.wheelMode;
+        // view off (pan = wheel events), normal mode re-enables panning —
+        // unless the endpoint stays armed (a relative drag then moves it).
+        self.scrollbarView.scrollEnabled = !self.wheelMode && self.armedEndpoint == nil;
         [self hideSelectionLoupe];
         [self stopAutoscroll];
+        if (gesture.state == UIGestureRecognizerStateEnded)
+            [self copySelectionToPasteboard];
+    }
+}
+
+// Relative drag of the armed endpoint (see armEndpoint:). Deltas are passed to
+// the bridge incrementally; it applies the 1.5x gain in cell units, follows
+// the endpoint into our scrollback, or scrolls a guest-owned window while
+// capturing the lines that leave the screen.
+- (void)nudgePanned:(UIPanGestureRecognizer *)gesture {
+    NSString *which = self.armedEndpoint;
+    if (which == nil || self.terminal.webView == nil)
+        return;
+    CGPoint translation = [gesture translationInView:self.terminal.webView];
+    if (gesture.state == UIGestureRecognizerStateBegan) {
+        self.nudgeLastTranslation = CGPointZero;
+        if (self.selectionTickFeedback == nil)
+            self.selectionTickFeedback = [[UISelectionFeedbackGenerator alloc] init];
+        [self.selectionTickFeedback prepare];
+        [self.terminal.webView evaluateJavaScript:[NSString stringWithFormat:@"exports.beginNudge('%@')", which] completionHandler:nil];
+    }
+    if (gesture.state == UIGestureRecognizerStateBegan || gesture.state == UIGestureRecognizerStateChanged) {
+        CGPoint delta = CGPointMake(translation.x - self.nudgeLastTranslation.x, translation.y - self.nudgeLastTranslation.y);
+        self.nudgeLastTranslation = translation;
+        NSString *script = [NSString stringWithFormat:@"exports.nudgeSelection('%@',%f,%f); exports.loupeForEndpoint('%@')", which, delta.x, delta.y, which];
+        [self.terminal.webView evaluateJavaScript:script completionHandler:nil];
+    } else {
+        [self.terminal.webView evaluateJavaScript:@"exports.endNudge()" completionHandler:nil];
+        [self hideSelectionLoupe];
         if (gesture.state == UIGestureRecognizerStateEnded)
             [self copySelectionToPasteboard];
     }
@@ -702,18 +834,38 @@ static NSString *TerminalJSONString(NSString *string) {
 }
 
 - (void)singleTapped:(UITapGestureRecognizer *)gesture {
-    if ([self tapIsOnSelectionHandle:[gesture locationInView:self]])
-        return;
+    CGPoint pointInSelf = [gesture locationInView:self];
     if (!self.terminal.loaded || self.terminal.webView == nil)
         return;
-    // A deliberate tap clears a live selection first. Otherwise the frontend
-    // decides what the tap means (exports.tapAt): a link under the finger
-    // opens; with mouse reporting on (tmux `mouse on`, htop, vim mouse=a) it
-    // is a left click; else nothing. It never touches the keyboard.
+    // Selection mode: a tap on a handle arms that endpoint (tap again to
+    // disarm), a tap inside the selection clears it, a tap anywhere else moves
+    // the nearest endpoint to that cell (taps are exact: no finger covers the
+    // target). It never touches the keyboard (double tap does).
     if (self.selectionStartHandle != nil) {
-        [self.terminal.webView evaluateJavaScript:@"exports.clearSelection()" completionHandler:nil];
+        BOOL onStart = CGRectContainsPoint(self.selectionStartHandle.frame, pointInSelf);
+        BOOL onEnd = CGRectContainsPoint(self.selectionEndHandle.frame, pointInSelf);
+        if (onStart || onEnd) {
+            NSString *side = onStart ? @"start" : @"end";
+            [self.selectionHaptic prepare];
+            [self.selectionHaptic impactOccurred];
+            [self armEndpoint:[self.armedEndpoint isEqualToString:side] ? nil : side];
+            return;
+        }
+        CGPoint pointInWebView = [gesture locationInView:self.terminal.webView];
+        NSString *script = [NSString stringWithFormat:@"(function(){var r=exports.extendSelectionToCell(%f,%f); return r === null ? 'none' : r;})()", pointInWebView.x, pointInWebView.y];
+        [self.terminal.webView evaluateJavaScript:script completionHandler:^(id result, NSError *error) {
+            if ([result isEqualToString:@"inside"]) {
+                [self.terminal.webView evaluateJavaScript:@"exports.clearSelection()" completionHandler:nil];
+            } else if ([result isEqualToString:@"start"] || [result isEqualToString:@"end"]) {
+                [self.selectionHaptic prepare];
+                [self.selectionHaptic impactOccurred];
+                [self copySelectionToPasteboard];
+            }
+        }];
         return;
     }
+    // No selection: a link under the finger opens; with mouse reporting on the
+    // tap is a left click; else nothing.
     CGPoint pointInWebView = [gesture locationInView:self.terminal.webView];
     [self.terminal.webView evaluateJavaScript:[NSString stringWithFormat:@"exports.tapAt(%f,%f)", pointInWebView.x, pointInWebView.y]
                           completionHandler:nil];
@@ -752,17 +904,29 @@ static CGFloat const AutoscrollMaxVelocity = 2400;
 }
 
 - (void)autoscrollTick:(CADisplayLink *)link {
-    UIScrollView *scrollView = self.scrollbarView;
-    CGFloat offset = scrollView.contentOffset.y + self.autoscrollVelocity * link.duration;
-    CGFloat maxOffset = scrollView.contentSize.height - scrollView.bounds.size.height;
-    if (offset <= 0 || offset >= maxOffset)
-        [self stopAutoscroll];
-    offset = MAX(0, MIN(maxOffset, offset));
-    // Drives scrollViewDidScroll → coalesced JS repaint; no update guard.
-    [scrollView setContentOffset:CGPointMake(scrollView.contentOffset.x, offset) animated:NO];
+    CGFloat distance = self.autoscrollVelocity * link.duration; // px this frame, signed: + toward newer output
+    CGPoint webPoint = [self convertPoint:self.autoscrollPoint toView:self.terminal.webView];
+    if (self.wheelMode) {
+        // A guest program owns the screen (tmux, pi, less): there is no
+        // scrollback of our own to pan, so the window is scrolled with wheel
+        // events / cursor keys while the bridge keeps the selection's fixed
+        // endpoint and captures the lines that leave the screen.
+        NSString *direction = self.autoscrollVelocity > 0 ? @"down" : @"up";
+        NSString *moving = self.autoscrollEndpoint ?: @"finger";
+        NSString *scroll = [NSString stringWithFormat:@"exports.selectionEdgeScroll('%@',%f,%f,%f,'%@')", direction, fabs(distance), webPoint.x, webPoint.y, moving];
+        [self.terminal.webView evaluateJavaScript:scroll completionHandler:nil];
+    } else {
+        UIScrollView *scrollView = self.scrollbarView;
+        CGFloat offset = scrollView.contentOffset.y + distance;
+        CGFloat maxOffset = scrollView.contentSize.height - scrollView.bounds.size.height;
+        if (offset <= 0 || offset >= maxOffset)
+            [self stopAutoscroll];
+        offset = MAX(0, MIN(maxOffset, offset));
+        // Drives scrollViewDidScroll → coalesced JS repaint; no update guard.
+        [scrollView setContentOffset:CGPointMake(scrollView.contentOffset.x, offset) animated:NO];
+    }
     // The viewport moved under the finger: keep extending the selection at the
     // same on-screen point (cell math is viewport-relative in the bridge).
-    CGPoint webPoint = [self convertPoint:self.autoscrollPoint toView:self.terminal.webView];
     NSString *script;
     if (self.autoscrollEndpoint != nil)
         script = [NSString stringWithFormat:@"exports.moveSelectionEndpoint('%@',%f,%f)", self.autoscrollEndpoint, webPoint.x, webPoint.y];
@@ -866,6 +1030,14 @@ static CGFloat const AutoscrollMaxVelocity = 2400;
     return YES;
 }
 
+- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gestureRecognizer {
+    // The relative drag moves the armed endpoint from anywhere — except from
+    // on a handle, where the handle's own direct drag is in charge.
+    if (gestureRecognizer == self.selectionNudgePan)
+        return ![self tapIsOnSelectionHandle:[gestureRecognizer locationInView:self]];
+    return YES;
+}
+
 - (void)selectTerminalText:(UILongPressGestureRecognizer *)gesture {
     if (!self.terminal.loaded)
         return;
@@ -874,6 +1046,7 @@ static CGFloat const AutoscrollMaxVelocity = 2400;
     if (gesture.state == UIGestureRecognizerStateBegan) {
         // Hold still → paste popup. Move → selection drag. Decide by movement.
         self.selectionDragMode = NO;
+        [self armEndpoint:nil];
         self.selectionGestureStart = pointInSelf;
         self.longPressHoldTimer = [NSTimer scheduledTimerWithTimeInterval:0.35
                                                                      target:self
@@ -900,7 +1073,7 @@ static CGFloat const AutoscrollMaxVelocity = 2400;
         [self hideSelectionLoupe];
         [self stopAutoscroll];
         if (self.selectionDragMode) {
-            self.scrollbarView.scrollEnabled = !self.wheelMode;
+            self.scrollbarView.scrollEnabled = !self.wheelMode && self.armedEndpoint == nil;
             // Auto-copy is the copy UX: every settled selection copies.
             [self copySelectionToPasteboard];
         }
@@ -911,7 +1084,7 @@ static CGFloat const AutoscrollMaxVelocity = 2400;
         [self hideSelectionLoupe];
         [self stopAutoscroll];
         if (self.selectionDragMode)
-            self.scrollbarView.scrollEnabled = !self.wheelMode;
+            self.scrollbarView.scrollEnabled = !self.wheelMode && self.armedEndpoint == nil;
         self.selectionDragMode = NO;
     }
 }

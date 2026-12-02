@@ -72,11 +72,12 @@ export async function loadBridge(): Promise<Harness> {
     const messages: { name: string; value: any }[] = [];
     const csiHandlers: { id: any; callback: (params: any) => boolean }[] = [];
     const escHandlers: { id: any; callback: () => boolean }[] = [];
+    const screenElement: any = {getBoundingClientRect: () => ({ left: 0, top: 0, width: 480, height: 300 })};
     const element: any = {
         clientHeight: 307,
         classList: { toggle() {} },
         addEventListener() {},
-        querySelector: () => null,
+        querySelector: (selector: string) => selector === '.xterm-screen' ? screenElement : null,
         querySelectorAll: () => [],
         style: {},
         getBoundingClientRect: () => ({ left: 0, top: 0, width: 480, height: 307 }),
@@ -89,17 +90,33 @@ export async function loadBridge(): Promise<Harness> {
     let dataCallback: ((data: string) => void) | undefined;
     let parsedCallback: (() => void) | undefined;
 
+    // A tiny buffer with line text so selection, nudging and the
+    // scroll-and-stitch capture can be exercised: tests set `lines` (one
+    // string per buffer row, top to bottom) and `type` ('normal' has
+    // scrollback, 'alternate' is a guest-owned screen).
+    const lines: (string | undefined)[] = [];
+    const lineObjects = new Map<number, {translateToString(trim: boolean): string; isWrapped: boolean}>();
     class Terminal {
         cols = 80;
         rows = 30;
         options: any;
+        selection: {col: number; row: number; length: number} | null = null;
         modes = {
             applicationCursorKeysMode: false,
             mouseTrackingMode: 'none',
             bracketedPasteMode: false,
             sendFocusMode: false,
         };
-        buffer = { active: { baseY: 100, viewportY: 100, type: 'normal', length: 130 } };
+        buffer = { active: {
+            baseY: 100, viewportY: 100, type: 'normal', length: 130,
+            getLine(row: number) {
+                if (row < 0 || row >= lines.length || lines[row] === undefined)
+                    return undefined;
+                if (!lineObjects.has(row))
+                    lineObjects.set(row, {translateToString: (trim: boolean) => trim ? lines[row]!.replace(/\s+$/, '') : lines[row]!, isWrapped: false});
+                return lineObjects.get(row);
+            },
+        } };
         onScrollCallback: () => void = () => {};
         parser = {
             registerOscHandler: () => ({ dispose() {} }),
@@ -148,12 +165,35 @@ export async function loadBridge(): Promise<Harness> {
         open() {}
         refresh() {}
         write(_data: Uint8Array, done: () => void) { done(); }
+        setLines(next: (string | undefined)[]) {
+            lines.splice(0, lines.length, ...next);
+            lineObjects.clear();
+        }
         scrollToLine(line: number) { this.buffer.active.viewportY = line; this.onScrollCallback(); }
         scrollToBottom() { this.scrollToLine(this.buffer.active.baseY); }
         clear() { this.buffer.active.baseY = this.buffer.active.viewportY = 0; }
-        getSelection() { return ''; }
-        hasSelection() { return false; }
-        clearSelection() {}
+
+        select(col: number, row: number, length: number) { this.selection = {col, row, length}; }
+        getSelection() {
+            const sel = this.selection;
+            if (!sel)
+                return '';
+            const out: string[] = [];
+            let remaining = sel.length;
+            let row = sel.row;
+            let col = sel.col;
+            while (remaining > 0 && row < lines.length) {
+                const text = lines[row] ?? '';
+                const take = Math.min(remaining, this.cols - col);
+                out.push(text.slice(col, col + take).replace(/\s+$/, ''));
+                remaining -= take;
+                row++;
+                col = 0;
+            }
+            return out.join('\n');
+        }
+        hasSelection() { return this.selection !== null; }
+        clearSelection() { this.selection = null; }
         selectAll() {}
         paste() {
             throw new Error('term.paste() routes through triggerDataEvent, which disableStdin drops');
@@ -195,6 +235,7 @@ export async function loadBridge(): Promise<Harness> {
             set encoding(value: string) { terminal._core.coreMouseService.activeEncoding = value; },
         },
         fits: () => fits,
+        lines,
         resize: () => resizeObserverCallback(),
         parsed() {
             if (!parsedCallback)

@@ -260,9 +260,192 @@ function encodePaste(text, bracketed) {
     return bracketed ? `\x1b[200~${body}\x1b[201~` : body;
 }
 
+// ── Selection helpers (pure) ──────────────────────────────────────────────
+// The native layer owns the gestures; these helpers decide what a gesture
+// means in cell space so the rules can be tested without a terminal.
+
+const ORDER_SCALE = 1000000; // row-major order key, cols < 1e6
+const cellKey = (c) => c.row * ORDER_SCALE + c.col;
+
+/** Visual endpoints in document order: [start, end] regardless of roles. */
+function visualEndpoints(anchor, end) {
+    return cellKey(anchor) <= cellKey(end) ? [anchor, end] : [end, anchor];
+}
+
+/** 'start' or 'end': the visual endpoint closest (in document order) to a cell. */
+function nearestVisualEndpoint(anchor, end, cell) {
+    const [start, visualEnd] = visualEndpoints(anchor, end);
+    return Math.abs(cellKey(start) - cellKey(cell)) <= Math.abs(cellKey(visualEnd) - cellKey(cell)) ? 'start' : 'end';
+}
+
+/**
+ * Relative drag ("nudge"): where an endpoint lands when the finger moves by
+ * `translation` px with `gain`, starting from `base`. Rows are clamped to
+ * [minRow, maxRow] (buffer bounds); `overflowRows` reports how far the
+ * unclamped target lay beyond the clamp so the caller can scroll the window.
+ */
+function nudgeTarget(base, translation, cell, gain, cols, minRow, maxRow) {
+    const dcol = Math.round((translation.x * gain) / cell.width);
+    const drow = Math.round((translation.y * gain) / cell.height);
+    const row = base.row + drow;
+    return {
+        col: Math.max(0, Math.min(cols - 1, base.col + dcol)),
+        row: Math.max(minRow, Math.min(maxRow, row)),
+        overflowRows: row < minRow ? row - minRow : row > maxRow ? row - maxRow : 0,
+    };
+}
+
+/**
+ * Where to put the loupe frame so it never sits under the finger. The loupe
+ * shows the ANCHOR (the endpoint being moved), so its frame can go anywhere:
+ * above the anchor if there is room (and it misses the finger), else below,
+ * else beside it on whichever side has room, finally clamped on screen.
+ * Coordinates are viewport CSS pixels; `gap` keeps the frame off the anchor.
+ */
+function loupeFrame(anchor, finger, viewport, diameter, gap) {
+    const half = diameter / 2;
+    const margin = 4;
+    const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+    const overlapsFinger = (left, top) => finger &&
+        finger.x >= left - 24 && finger.x <= left + diameter + 24 && finger.y >= top - 24 && finger.y <= top + diameter + 24;
+    const candidates = [
+        {left: anchor.x - half, top: anchor.y - diameter - gap},                 // above
+        {left: anchor.x - half, top: anchor.y + gap},                           // below
+        {left: anchor.x + gap + half, top: anchor.y - half},                    // right
+        {left: anchor.x - gap - half - diameter, top: anchor.y - half},         // left
+    ];
+    let best = null;
+    for (const c of candidates) {
+        const left = clamp(c.left, margin, viewport.width - diameter - margin);
+        const top = clamp(c.top, margin, viewport.height - diameter - margin);
+        const onScreen = c.left >= margin - 0.5 && c.left <= viewport.width - diameter - margin + 0.5 &&
+            c.top >= margin - 0.5 && c.top <= viewport.height - diameter - margin + 0.5;
+        if (onScreen && !overlapsFinger(left, top))
+            return {left, top};
+        if (!onScreen && best === null)
+            best = {left, top};
+    }
+    return best || {left: clamp(anchor.x - half, margin, viewport.width - diameter - margin),
+        top: clamp(anchor.y - diameter - gap, margin, viewport.height - diameter - margin)};
+}
+
+// ── Scroll-and-stitch capture ─────────────────────────────────────────────
+// On a screen the guest program owns (tmux, pi, less: no scrollback of our
+// own), extending a selection past the top or bottom edge scrolls the window
+// with wheel events / cursor keys. The window content then moves under the
+// selection, so the fixed endpoint's row must follow its text and the lines
+// that leave the screen must be captured, or the copy would lose them.
+
+/** Index of the row of `screen` that `line` matches, searching near `from` first. */
+function findLine(screen, line, from) {
+    for (let d = 0; d < screen.length; d++) {
+        for (const i of d === 0 ? [from] : [from - d, from + d]) {
+            if (i >= 0 && i < screen.length && screen[i] === line)
+                return i;
+        }
+    }
+    return -1;
+}
+
+/**
+ * How many rows the window content moved between two snapshots of the
+ * selected screen rows: positive = content moved down (older text appeared
+ * at the top: "scroll up"), negative = content moved up ("scroll down"),
+ * 0 = no detected movement. `fixedBefore`/`fixedAfter` are the fixed
+ * endpoint's rows in the two snapshots (they move with the content).
+ */
+function detectScroll(before, after, fixedBefore, fixedAfter) {
+    if (before.length === 0 || after.length === 0)
+        return 0;
+    // The fixed endpoint's line is the most distinctive anchor: find where it went.
+    const anchorLine = before[fixedBefore];
+    if (anchorLine !== undefined) {
+        const at = findLine(after, anchorLine, fixedAfter);
+        if (at >= 0)
+            return at - fixedBefore;
+    }
+    // Otherwise count row matches for each candidate shift and take the best.
+    let best = 0, bestScore = 0;
+    for (let shift = -(before.length - 1); shift < before.length; shift++) {
+        let score = 0, overlap = 0;
+        for (let i = 0; i < before.length; i++) {
+            const j = i + shift;
+            if (j >= 0 && j < after.length && before[i] !== '') {
+                overlap++; // blank rows carry no evidence either way
+                if (before[i] === after[j])
+                    score++;
+            }
+        }
+        // A shift explains the scroll when most of the rows that stayed on
+        // screen match; ties go to the smaller shift.
+        if (score >= 2 && score >= Math.ceil(overlap / 2) &&
+            (score > bestScore || (score === bestScore && Math.abs(shift) < Math.abs(best)))) {
+            bestScore = score;
+            best = shift;
+        }
+    }
+    return best;
+}
+
+/**
+ * Applies a detected scroll to the capture state. `capture` (or null) holds
+ * the lines that have left the screen, in document order, and the direction
+ * the selection is being extended ('up' = finger at the top edge, fixed
+ * endpoint leaving at the bottom; 'down' = the mirror). `leaving` are the
+ * full row texts of the rows that leave the screen with this scroll (bottom
+ * rows for 'up', top rows for 'down', in screen order), `fixedLine` is the
+ * fixed endpoint's own (possibly partial) line when it leaves with them,
+ * `reappearing` is how many rows came back on screen with a reverse scroll.
+ * Returns the new capture (null once nothing is off-screen).
+ */
+function applyScrollToCapture(capture, direction, leaving, fixedLine, reappearing) {
+    if (reappearing > 0 && capture) {
+        // Scrolling back brings the newest captured rows back at the bottom in
+        // 'up' mode, the oldest back at the top in 'down' mode.
+        const kept = capture.direction === 'up'
+            ? capture.lines.slice(0, Math.max(0, capture.lines.length - reappearing))
+            : capture.lines.slice(reappearing);
+        return kept.length ? {direction: capture.direction, lines: kept} : null;
+    }
+    let lines = capture ? capture.lines.slice() : [];
+    if (direction === 'up') {
+        // Content moved down: the bottom rows left. The fixed endpoint's line
+        // leaves first and is the newest captured line; rows leaving later are
+        // older and go in front of everything captured so far.
+        if (fixedLine !== null && !capture)
+            lines.push(fixedLine);
+        lines = leaving.concat(lines);
+    } else {
+        // Content moved up: the top rows left. The fixed endpoint's line leaves
+        // first and is the oldest captured line; rows leaving later are newer.
+        if (fixedLine !== null && !capture)
+            lines.push(fixedLine);
+        lines = lines.concat(leaving);
+    }
+    return lines.length ? {direction, lines} : null;
+}
+
+/** Joins captured lines (document order) with the visible selection text. */
+function composeSelectionText(capture, visibleText) {
+    if (!capture || capture.lines.length === 0)
+        return visibleText;
+    const captured = capture.lines.join('\n');
+    return capture.direction === 'up' ? joinLines(visibleText, captured) : joinLines(captured, visibleText);
+}
+
+function joinLines(a, b) {
+    if (!a)
+        return b;
+    if (!b)
+        return a;
+    return a + '\n' + b;
+}
+
+if (typeof module !== 'undefined' && module.exports)
 if (typeof module !== 'undefined' && module.exports)
     module.exports = {modesToProps, scrollRouting, modifierParam, legacyControlByte, encodeKey, NAMED_KEYS,
-        EXTRA_KEY_TOKENS, linkAtPosition, isOpenableUrl, encodeMouseSequence, encodePaste};
+        EXTRA_KEY_TOKENS, linkAtPosition, isOpenableUrl, encodeMouseSequence, encodePaste,
+        visualEndpoints, nearestVisualEndpoint, nudgeTarget, loupeFrame, detectScroll, applyScrollToCapture, composeSelectionText};
 
 const __bootXtermBridge = async () => {
     'use strict';
@@ -356,6 +539,212 @@ const __bootXtermBridge = async () => {
     let xtermAppActive = null;
     let selectionAnchor = null;
     let selectionEnd = null;
+    // ── Selection precision state (native gestures drive these) ──────────
+    let activeEndpoint = null;   // 'start' | 'end': armed for taps and relative drags
+    let nudge = null;            // {which, rem}: relative drag in progress, sub-cell remainders
+    let capture = null;          // lines that left the screen while a guest-owned window scrolled
+    let pendingScroll = null;    // {before, fixedRole, fixedIndex, direction, attempts}: awaiting the redraw
+    const NUDGE_GAIN = 1.5;
+    function resetSelectionState() {
+        activeEndpoint = null;
+        nudge = null;
+        capture = null;
+        pendingScroll = null;
+    }
+
+    // Sets the VISUAL start or end endpoint; handles may cross, which swaps
+    // the roles (native iOS behavior).
+    function setVisualEndpoint(which, cell) {
+        if (!selectionAnchor || !selectionEnd)
+            return;
+        const anchorIsVisualStart = cellLess(selectionAnchor, selectionEnd);
+        if (which === 'start') {
+            if (anchorIsVisualStart)
+                selectionAnchor = cell;
+            else
+                selectionEnd = cell;
+        } else {
+            if (anchorIsVisualStart)
+                selectionEnd = cell;
+            else
+                selectionAnchor = cell;
+        }
+    }
+    function screenRowRange() {
+        const buffer = term.buffer.active;
+        return {min: buffer.viewportY, max: buffer.viewportY + term.rows - 1};
+    }
+    function clampToScreen(cell) {
+        if (!cell)
+            return cell;
+        const range = screenRowRange();
+        return {col: cell.col, row: Math.max(range.min, Math.min(range.max, cell.row))};
+    }
+    function endpointCell(which) {
+        const [start, end] = visualEndpoints(selectionAnchor, selectionEnd);
+        return which === 'start' ? start : end;
+    }
+    // Pixel centre of an endpoint's (screen-clamped) cell, in webView coordinates.
+    function endpointPoint(which) {
+        const screen = terminalElement.querySelector('.xterm-screen');
+        const cell = getCellSize();
+        if (!screen || !cell.width || !cell.height || !selectionAnchor || !selectionEnd)
+            return null;
+        const rect = screen.getBoundingClientRect();
+        const c = clampToScreen(endpointCell(which));
+        return {x: rect.left + (c.col + 0.5) * cell.width, y: rect.top + (c.row - term.buffer.active.viewportY + 0.5) * cell.height};
+    }
+    // Highlight the selection. While lines are captured off-screen, the
+    // off-screen endpoint is clamped to the screen edge so the highlight
+    // covers everything visible between the finger and that edge.
+    // An endpoint that is off-screen while lines are captured is shown at the
+    // screen edge on that side, spanning the edge row (bottom-right corner
+    // when it left below, top-left when it left above).
+    function clampForHighlight(cell) {
+        const range = screenRowRange();
+        if (cell.row > range.max)
+            return {col: term.cols - 1, row: range.max};
+        if (cell.row < range.min)
+            return {col: 0, row: range.min};
+        return cell;
+    }
+    function highlightSelection() {
+        if (!selectionAnchor || !selectionEnd)
+            return;
+        if (capture)
+            selectRange(clampForHighlight(selectionAnchor), clampForHighlight(selectionEnd));
+        else
+            selectRange(selectionAnchor, selectionEnd);
+        reportSelectionGeometry();
+    }
+    // Text of a row as it is copied: trailing whitespace trimmed.
+    function rowText(row) {
+        const line = term.buffer.active.getLine(row);
+        return line ? line.translateToString(true) : '';
+    }
+    // Snapshot of the selected rows and of the whole screen: texts and wrapped
+    // flags are read once, because a guest window redraws under the selection.
+    function snapshotRows(rows) {
+        return {
+            rows,
+            texts: rows.map(rowText),
+            wrapped: rows.map((row) => {
+                const line = term.buffer.active.getLine(row);
+                return line ? !!line.isWrapped : false;
+            }),
+        };
+    }
+    // Lines from a snapshot's rows (by row number); a wrapped row continues
+    // the previous line. `extra` holds full (untrimmed) texts for continuations.
+    function linesFromSnapshot(snapshot, rows) {
+        const lines = [];
+        for (const row of rows) {
+            const i = snapshot.rows.indexOf(row);
+            if (i < 0)
+                continue;
+            const line = term.buffer.active.getLine(row);
+            if (snapshot.wrapped[i] && lines.length)
+                lines[lines.length - 1] += line ? line.translateToString(false) : snapshot.texts[i];
+            else
+                lines.push(snapshot.texts[i]);
+        }
+        return lines;
+    }
+    // The whole screen (to detect how far a guest window scrolled) plus the
+    // visible rows of the selection within it.
+    function selectionRowSnapshot() {
+        const [start, end] = visualEndpoints(selectionAnchor, selectionEnd);
+        const range = screenRowRange();
+        const from = Math.max(range.min, start.row);
+        const to = Math.min(range.max, end.row);
+        const rows = [];
+        for (let row = from; row <= to; row++)
+            rows.push(row);
+        const screenRows = [];
+        for (let row = range.min; row <= range.max; row++)
+            screenRows.push(row);
+        const selection = snapshotRows(rows);
+        const screen = snapshotRows(screenRows);
+        return {
+            rows: selection.rows, texts: selection.texts, wrapped: selection.wrapped, selectionRows: rows,
+            from, range,
+            screenRows: screen.rows, screenTexts: screen.texts, screenWrapped: screen.wrapped,
+        };
+    }
+    // The role that stays put while the other endpoint moves.
+    function fixedRoleFor(moving) {
+        if (moving === 'finger')
+            return 'anchor';
+        const anchorIsVisualStart = cellLess(selectionAnchor, selectionEnd);
+        if (moving === 'start')
+            return anchorIsVisualStart ? 'end' : 'anchor';
+        return anchorIsVisualStart ? 'anchor' : 'end';
+    }
+    // Scrolls a guest-owned window (no scrollback of our own: tmux, pi, less)
+    // to extend a selection past an edge, snapshotting the screen first so
+    // the lines that leave it can be captured after the redraw. 'up' shows
+    // older text (content moves down).
+    function edgeScroll(direction, px, x, y, moving) {
+        if (pendingScroll || px <= 0)
+            return 0;
+        const before = selectionRowSnapshot();
+        const fixedRole = fixedRoleFor(moving);
+        const fixedCell = fixedRole === 'anchor' ? selectionAnchor : selectionEnd;
+        const fixedIndex = before.screenRows.indexOf(fixedCell.row);
+        const ticks = feedWheel(direction === 'up' ? px : -px, x, y);
+        if (ticks > 0)
+            pendingScroll = {before, fixedRole, fixedIndex, direction, attempts: 0};
+        return ticks;
+    }
+    function reconcileScroll() {
+        if (!pendingScroll)
+            return;
+        const pending = pendingScroll;
+        const after = selectionRowSnapshot();
+        if (pending.attempts++ > 3) {
+            pendingScroll = null; // the program did not scroll; nothing to capture
+            return;
+        }
+        const shift = detectScroll(pending.before.screenTexts, after.screenTexts, pending.fixedIndex, pending.fixedIndex);
+        const changed = pending.before.screenTexts.some((text, i) => text !== after.screenTexts[i]);
+        if (shift === 0 && !changed)
+            return; // wait for the redraw
+        pendingScroll = null;
+        if (shift === 0)
+            return; // the program redrew without scrolling its text
+        // The fixed endpoint moves with its text.
+        const fixedCell = pending.fixedRole === 'anchor' ? selectionAnchor : selectionEnd;
+        const fixedRowBefore = fixedCell.row;
+        fixedCell.row += shift;
+        const range = pending.before.range;
+        const n = Math.min(Math.abs(shift), term.rows);
+        let leavingRows = [];
+        let fixedLine = null;
+        let reappearing = 0;
+        // Capture only while the fixed endpoint is off-screen on the side
+        // opposite the finger: extending upward (finger at the top) pushes it
+        // below the screen, extending downward pushes it above.
+        if (pending.direction === 'up') {
+            if (shift > 0 && fixedCell.row > range.max) {
+                leavingRows = pending.before.selectionRows.filter((row) => row > range.max - n && row !== fixedRowBefore);
+                if (fixedRowBefore <= range.max)
+                    fixedLine = pending.before.texts[pending.before.selectionRows.indexOf(fixedRowBefore)].slice(fixedCell.col).trimEnd();
+            } else if (shift < 0) {
+                reappearing = n;
+            }
+        } else {
+            if (shift < 0 && fixedCell.row < range.min) {
+                leavingRows = pending.before.selectionRows.filter((row) => row < range.min + n && row !== fixedRowBefore);
+                if (fixedRowBefore >= range.min)
+                    fixedLine = pending.before.texts[pending.before.selectionRows.indexOf(fixedRowBefore)].slice(0, fixedCell.col + 1).trimEnd();
+            } else if (shift > 0) {
+                reappearing = n;
+            }
+        }
+        const leaving = linesFromSnapshot(pending.before, leavingRows);
+        capture = applyScrollToCapture(capture, pending.direction, leaving, fixedLine, reappearing);
+        highlightSelection();
+    }
     let lastNewOutputReport = 0;
 
     // ── Terminal setup ────────────────────────────────────────────────────────
@@ -396,7 +785,10 @@ const __bootXtermBridge = async () => {
     // After every parsed write, mirror the modes the guest program changed
     // (DECSET-driven) to native and into the input encoder: one source of
     // truth (xterm.js), no scanning of the output stream.
-    term.onWriteParsed(syncModes);
+    term.onWriteParsed(() => {
+        syncModes();
+        reconcileScroll();
+    });
     term.onResize(() => {
         native.resize();
         scheduleScrollSync();
@@ -530,6 +922,47 @@ const __bootXtermBridge = async () => {
         }
     }
 
+    // Finger pan or edge-scroll delta into guest input (wheel events with mouse
+    // reporting, cursor keys on the alternate screen). Returns the ticks sent.
+    function feedWheel(deltaY, x, y) {
+        if (!Number.isFinite(deltaY) || deltaY === 0)
+            return 0;
+        const routing = scrollRouting(modeProps);
+        if (routing === 'native')
+            return 0;
+        const cell = getCellSize();
+        if (!cell.width || !cell.height)
+            return 0;
+        // One wheel tick per two cell heights of pan travel; the remainder
+        // carries sub-tick deltas so slow pans accumulate instead of rounding away.
+        const tickPx = Math.max(8, cell.height * 2);
+        wheelRemainder += deltaY;
+        let ticks = Math.trunc(wheelRemainder / tickPx);
+        if (ticks === 0)
+            return 0;
+        wheelRemainder -= ticks * tickPx;
+        if (wheelRemainder > tickPx)
+            wheelRemainder = tickPx;
+        else if (wheelRemainder < -tickPx)
+            wheelRemainder = -tickPx;
+        // Cell under the touch point — multi-pane tmux layouts route the
+        // wheel to the pane the finger is over.
+        const here = cellAt(x, y);
+        if (!here)
+            return 0;
+        const {col, row} = here;
+        const scrollDown = deltaY < 0; // swipe up = scroll down (natural)
+        const count = Math.abs(ticks);
+        if (routing === 'mouse') {
+            for (let i = 0; i < count; i++)
+                sendMouseEvent(scrollDown ? 'wheelDown' : 'wheelUp', 'press', col, row, x, y);
+        } else {
+            const seq = encodeKey({key: scrollDown ? 'Down' : 'Up'}, modeProps);
+            native.sendInput(seq.repeat(count * ALT_SCROLL_LINES));
+        }
+        return count;
+    }
+
     // One mouse event, encoded here (see encodeMouseSequence) with the
     // encoding xterm.js selected from the program's DECSETs (1005/1006/1016),
     // delivered directly to native — xterm's own path is gated by disableStdin.
@@ -563,9 +996,12 @@ const __bootXtermBridge = async () => {
             return [term.cols, term.rows];
         },
         copy() {
-            return term.getSelection();
+            // Visible selection plus any lines captured while a guest-owned
+            // window scrolled under the selection (they are no longer on screen).
+            return composeSelectionText(capture, term.getSelection());
         },
         beginSelection(x, y) {
+            resetSelectionState();
             selectionAnchor = selectionCell(x, y);
             if (!selectionAnchor)
                 return;
@@ -581,13 +1017,14 @@ const __bootXtermBridge = async () => {
                 // used to wedge the tap-to-focus handler).
                 selectionEnd = selectionAnchor;
             }
+            activeEndpoint = 'end';
         },
         extendSelection(x, y) {
             const end = selectionCell(x, y);
             if (!selectionAnchor || !end)
                 return;
             selectionEnd = end;
-            selectRange(selectionAnchor, selectionEnd);
+            highlightSelection();
         },
         moveSelectionEndpoint(which, x, y) {
             // Move the VISUAL start or end endpoint, whichever side the anchor
@@ -596,19 +1033,102 @@ const __bootXtermBridge = async () => {
             const cell = selectionCell(x, y);
             if (!cell || !selectionAnchor || !selectionEnd)
                 return;
-            const anchorIsVisualStart = cellLess(selectionAnchor, selectionEnd);
-            if (which === 'start') {
-                if (anchorIsVisualStart)
-                    selectionAnchor = cell;
-                else
-                    selectionEnd = cell;
-            } else {
-                if (anchorIsVisualStart)
-                    selectionEnd = cell;
-                else
-                    selectionAnchor = cell;
+            setVisualEndpoint(which, cell);
+            activeEndpoint = which;
+            highlightSelection();
+        },
+        // Tap-to-extend: the visual endpoint nearest to the tapped cell jumps
+        // there and becomes the active one. 'inside' when the tap landed on
+        // the selection itself (native clears it then).
+        extendSelectionToCell(x, y) {
+            const cell = selectionCell(x, y);
+            if (!cell || !selectionAnchor || !selectionEnd)
+                return null;
+            const [start, end] = visualEndpoints(selectionAnchor, selectionEnd);
+            if (cellKey(start) <= cellKey(cell) && cellKey(cell) <= cellKey(end))
+                return 'inside';
+            const which = nearestVisualEndpoint(selectionAnchor, selectionEnd, cell);
+            setVisualEndpoint(which, cell);
+            activeEndpoint = which;
+            highlightSelection();
+            return which;
+        },
+        setActiveEndpoint(which) {
+            if ((which === 'start' || which === 'end') && selectionAnchor && selectionEnd)
+                activeEndpoint = which;
+            return activeEndpoint;
+        },
+        activeEndpoint() {
+            return activeEndpoint;
+        },
+        endpointPoint(which) {
+            return endpointPoint(which);
+        },
+        // Relative drag: the armed endpoint follows finger motion anywhere on
+        // the screen with gain 1.5 in cell units, so the finger never covers
+        // it and edges are easy. Deltas are incremental pixels.
+        beginNudge(which) {
+            if (!selectionAnchor || !selectionEnd)
+                return;
+            activeEndpoint = which;
+            nudge = {which, rem: {col: 0, row: 0}};
+        },
+        nudgeSelection(which, dx, dy) {
+            if (!nudge || nudge.which !== which || !selectionAnchor || !selectionEnd)
+                return null;
+            const cell = getCellSize();
+            if (!cell.width || !cell.height)
+                return null;
+            nudge.rem.col += (dx * NUDGE_GAIN) / cell.width;
+            nudge.rem.row += (dy * NUDGE_GAIN) / cell.height;
+            const steps = {col: Math.trunc(nudge.rem.col), row: Math.trunc(nudge.rem.row)};
+            nudge.rem.col -= steps.col;
+            nudge.rem.row -= steps.row;
+            if (steps.col === 0 && steps.row === 0)
+                return clampToScreen(endpointCell(which));
+            const current = clampToScreen(endpointCell(which));
+            const range = screenRowRange();
+            const buffer = term.buffer.active;
+            let target = {col: current.col + steps.col, row: current.row + steps.row};
+            let overflow = 0;
+            if (target.row < range.min)
+                overflow = target.row - range.min;
+            else if (target.row > range.max)
+                overflow = target.row - range.max;
+            target = {col: Math.max(0, Math.min(term.cols - 1, target.col)), row: Math.max(range.min, Math.min(range.max, target.row))};
+            setVisualEndpoint(which, target);
+            if (overflow !== 0) {
+                if (buffer.type === 'normal') {
+                    // Our own scrollback: follow the endpoint into history.
+                    const loose = {col: target.col, row: target.row + overflow};
+                    setVisualEndpoint(which, {col: loose.col, row: Math.max(0, Math.min(buffer.length - 1, loose.row))});
+                    const moved = endpointCell(which);
+                    const keep = moved.row < buffer.viewportY ? moved.row
+                        : moved.row > buffer.viewportY + term.rows - 1 ? moved.row - term.rows + 1 : buffer.viewportY;
+                    if (keep !== buffer.viewportY) {
+                        term.scrollToLine(keep);
+                        scheduleScrollSync();
+                    }
+                } else {
+                    // Guest-owned screen: scroll the window with wheel/cursor
+                    // input; the lines that leave the screen are captured.
+                    const point = endpointPoint(which) || {x: 0, y: 0};
+                    edgeScroll(overflow > 0 ? 'down' : 'up', Math.abs(overflow) * cell.height * 2, point.x, point.y, which);
+                }
             }
-            selectRange(selectionAnchor, selectionEnd);
+            highlightSelection();
+            native.selectionTick();
+            return clampToScreen(endpointCell(which));
+        },
+        endNudge() {
+            nudge = null;
+        },
+        // Loupe on an endpoint (relative drags); direct drags pass the anchor
+        // point explicitly (finger + grab offset).
+        loupeForEndpoint(which) {
+            const point = endpointPoint(which);
+            if (point)
+                updateLoupe(point.x, point.y, null);
         },
         selectAll() {
             selectionAnchor = {row: 0, col: 0};
@@ -616,8 +1136,7 @@ const __bootXtermBridge = async () => {
             term.selectAll();
         },
         clearSelection() {
-            selectionAnchor = null;
-            selectionEnd = null;
+            resetSelectionState();
             term.clearSelection();
         },
         setFocused(focused) {
@@ -654,42 +1173,13 @@ const __bootXtermBridge = async () => {
         // below = scroll DOWN; a swipe DOWN scrolls back. (A mouse wheel is
         // the other way around; this is a touch app.)
         nativeWheel(deltaY, x, y) {
-            if (!Number.isFinite(deltaY) || deltaY === 0)
-                return;
-            const routing = scrollRouting(modeProps);
-            if (routing === 'native')
-                return;
-            const cell = getCellSize();
-            if (!cell.width || !cell.height)
-                return;
-            // One wheel tick per two cell heights of pan travel; the remainder
-            // carries sub-tick deltas so slow pans accumulate instead of rounding away.
-            const tickPx = Math.max(8, cell.height * 2);
-            wheelRemainder += deltaY;
-            let ticks = Math.trunc(wheelRemainder / tickPx);
-            if (ticks === 0)
-                return;
-            wheelRemainder -= ticks * tickPx;
-            if (wheelRemainder > tickPx)
-                wheelRemainder = tickPx;
-            else if (wheelRemainder < -tickPx)
-                wheelRemainder = -tickPx;
-            // Cell under the touch point — multi-pane tmux layouts route the
-            // wheel to the pane the finger is over.
-            const here = cellAt(x, y);
-            if (!here)
-                return;
-            const {col, row} = here;
-            const scrollDown = deltaY < 0; // swipe up = scroll down (natural)
-            const button = scrollDown ? 'wheelDown' : 'wheelUp';
-            const count = Math.abs(ticks);
-            if (routing === 'mouse') {
-                for (let i = 0; i < count; i++)
-                    sendMouseEvent(button, 'press', col, row, x, y);
-            } else {
-                const seq = encodeKey({key: scrollDown ? 'Down' : 'Up'}, modeProps);
-                native.sendInput(seq.repeat(count * ALT_SCROLL_LINES));
-            }
+            feedWheel(deltaY, x, y);
+        },
+        // Selection edge scrolling driven by native (a direct drag held at the
+        // top/bottom edge while a guest program owns the screen). Returns how
+        // many wheel ticks went out; the bridge captures the lines that leave.
+        selectionEdgeScroll(direction, px, x, y, moving) {
+            return edgeScroll(direction, px, x, y, moving || 'finger');
         },
         // Single tap (native defers it until double-tap is ruled out).
         // 1. A link under the finger (OSC 8 hyperlink or URL text) opens in
@@ -891,16 +1381,21 @@ const __bootXtermBridge = async () => {
     }
 
     // ── In-page selection loupe ─────────────────────────────────────────────
-    // Magnifies the terminal's own canvases synchronously (canvas-to-canvas).
-    // Native snapshot APIs deliver too late during gesture tracking; the page
-    // provably renders live during drags (the selection highlight does).
+    // Anchor-centric: it magnifies the endpoint being moved (never the finger
+    // that covers it), marks that cell with a footprint and a crosshair, and
+    // the frame goes wherever there is room — above, below or beside the
+    // anchor — so screen edges no longer push it under the hand. Magnifies the
+    // terminal's own canvases synchronously (canvas-to-canvas); native
+    // snapshot APIs deliver too late during gesture tracking.
     let loupeRoot = null;
     let loupeCanvas = null;
-
-    function updateLoupe(x, y) {
+    const LOUPE_DIAMETER = 120;
+    const LOUPE_MAGNIFICATION = 2;
+    const LOUPE_GAP = 46;
+    function updateLoupe(ax, ay, finger) {
         if (!loupeRoot) {
             loupeRoot = document.createElement('div');
-            const d = 120;
+            const d = LOUPE_DIAMETER;
             loupeRoot.style.cssText = `position:fixed;left:0;top:0;width:${d}px;height:${d}px;` +
                 'border-radius:60px;border:3px solid rgba(25,25,25,0.8);box-shadow:0 4px 12px rgba(0,0,0,0.35);' +
                 'overflow:hidden;pointer-events:none;z-index:9999;display:none;';
@@ -908,16 +1403,16 @@ const __bootXtermBridge = async () => {
             loupeCanvas = document.createElement('canvas');
             loupeCanvas.width = d * dpr;
             loupeCanvas.height = d * dpr;
-            loupeCanvas.style.cssText = 'width:120px;height:120px;display:block;';
+            loupeCanvas.style.cssText = `width:${d}px;height:${d}px;display:block;`;
             loupeRoot.appendChild(loupeCanvas);
             document.body.appendChild(loupeRoot);
         }
         const dpr = window.devicePixelRatio || 1;
-        const diameter = 120;
-        const magnification = 2;
-        const region = diameter / magnification; // 60 CSS px of terminal
-        const sourceX = Math.max(0, Math.min(window.innerWidth - region, x - region / 2));
-        const sourceY = Math.max(0, Math.min(window.innerHeight - region, y - region / 2));
+        const diameter = LOUPE_DIAMETER;
+        const magnification = LOUPE_MAGNIFICATION;
+        const region = diameter / magnification; // CSS px of terminal shown
+        const sourceX = Math.max(0, Math.min(window.innerWidth - region, ax - region / 2));
+        const sourceY = Math.max(0, Math.min(window.innerHeight - region, ay - region / 2));
         const context = loupeCanvas.getContext('2d');
         context.setTransform(dpr, 0, 0, dpr, 0, 0);
         context.clearRect(0, 0, diameter, diameter);
@@ -937,15 +1432,39 @@ const __bootXtermBridge = async () => {
                 // tainted or missing layer; skip
             }
         }
+        // The anchor cell's footprint and a crosshair through its centre.
+        const screen = terminalElement.querySelector('.xterm-screen');
+        const cell = getCellSize();
+        if (screen && cell.width && cell.height) {
+            const screenRect = screen.getBoundingClientRect();
+            const col = Math.floor((ax - screenRect.left) / cell.width);
+            const row = Math.floor((ay - screenRect.top) / cell.height);
+            const left = (screenRect.left + col * cell.width - sourceX) * magnification;
+            const top = (screenRect.top + row * cell.height - sourceY) * magnification;
+            const cx = (ax - sourceX) * magnification;
+            const cy = (ay - sourceY) * magnification;
+            context.save();
+            context.beginPath();
+            context.arc(diameter / 2, diameter / 2, diameter / 2, 0, Math.PI * 2);
+            context.clip();
+            context.fillStyle = 'rgba(10, 132, 255, 0.25)';
+            context.fillRect(left, top, cell.width * magnification, cell.height * magnification);
+            context.strokeStyle = 'rgba(255, 59, 48, 0.95)';
+            context.lineWidth = 1;
+            context.beginPath();
+            context.moveTo(cx, 0);
+            context.lineTo(cx, diameter);
+            context.moveTo(0, cy);
+            context.lineTo(diameter, cy);
+            context.stroke();
+            context.restore();
+        }
         loupeRoot.style.display = 'block';
-        let left = x - diameter / 2;
-        let top = y - diameter - 46;
-        left = Math.max(4, Math.min(window.innerWidth - diameter - 4, left));
-        top = Math.max(4, top);
-        loupeRoot.style.left = `${left}px`;
-        loupeRoot.style.top = `${top}px`;
+        const frame = loupeFrame({x: ax, y: ay}, finger && Number.isFinite(finger.x) ? finger : null,
+            {width: window.innerWidth, height: window.innerHeight}, diameter, LOUPE_GAP);
+        loupeRoot.style.left = `${frame.left}px`;
+        loupeRoot.style.top = `${frame.top}px`;
     }
-
     function hideLoupe() {
         if (loupeRoot)
             loupeRoot.style.display = 'none';
