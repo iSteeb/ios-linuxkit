@@ -1,6 +1,6 @@
 # iOS application
 
-The Xcode project contains two reference ARM64 application schemes and an isolated AOT bootstrap scheme. They package the userspace Linux runtime and an AArch64 Alpine rootfs into an iOS application. The current shared version is 2.6.1 with Apple build number 828; [RELEASES.md](RELEASES.md) defines how to change them.
+The Xcode project contains two reference ARM64 application schemes and an isolated AOT bootstrap scheme. They package the userspace Linux runtime and an AArch64 Alpine rootfs into an iOS application. The current shared version is 2.7.0 with Apple build-number floor 850 (TestFlight CI adds its run number); [RELEASES.md](RELEASES.md) defines how to change them.
 
 ## Requirements
 
@@ -99,6 +99,8 @@ The build downloads from the network. Pin and review a new rootfs URL in `app/Gu
 Ghostty Web 0.9.3 is also bundled and available as an alternative JavaScript/Wasm frontend. To select it, pass `TERMINAL_RENDERER_DEFINES=USE_XTERM_RENDERER=0` to `xcodebuild`; this loads `app/terminal/term.html`. Both renderers use the same native bridge.
 
 Terminal preferences pass the palette, font family, font size, cursor colour, blink setting and cursor shape into the web frontend. The bundle includes JetBrains Mono and Fira Code Nerd Font Mono files. The native bridge registers `load`, `log`, `sendInput`, `resize` and `propUpdate` message handlers; changes to its JavaScript messages must be checked against the corresponding Objective-C handler.
+
+Input is native, but its bytes depend on terminal modes the guest program controls. The xterm.js frontend is the single source of that state: after every parsed write it mirrors `applicationCursor`, `mouseTracking`, `altScreen`, `bracketedPaste`, `sendFocus` and `modifyOtherKeys` to native (`propUpdate`) and encodes input itself. Native calls `exports.nativeKey` for hardware keys and extra-keys tokens (modified arrows, Home/End/PgUp/PgDn, F1–F12, backtab, Ctrl+Shift), `exports.paste` so DECSET 2004 wraps pastes, and `exports.tapAt` so a tap opens a link under the finger or clicks when mouse reporting is on. Finger pans reach the guest as wheel events (mouse reporting) or cursor keys (alternate screen) while `setWheelMode` is on. Frontends announce the key encoder with the `keyEncoder` property; the Ghostty frontend does not, so native keeps its legacy key encoding there, and tap routing and bracketed paste are not available with it. Host tests for the bridge run with `bun test tests/host/xterm-*.test.ts` (`xterm-harness.ts` boots the bridge against a stub terminal).
 
 `app/DebugServer.c` currently implements `debug_server_start()` as a no-op. Port 1234 is not a JSON-RPC or remote-debug interface in this revision.
 
