@@ -13,14 +13,26 @@ import { runInNewContext } from 'node:vm';
 
 export const ESC = '\x1b';
 
-export interface MouseEventSpec {
-    col: number;
-    row: number;
-    button: number;
-    action: number;
-    ctrl: boolean;
-    alt: boolean;
-    shift: boolean;
+// Same ident validation as xterm.js's CsiParser/EscParser.registerHandler: a
+// bad ident makes xterm.js throw at registration, which aborts the bridge
+// boot in the app (black screen). The stub must throw too, so tests catch it.
+function codeRange(ch: string | undefined, low: number, high: number, what: string): void {
+    const code = ch === undefined || ch === '' ? -1 : ch.charCodeAt(0);
+    if (code > -1 && (code < low || code > high))
+        throw new Error(`${what} must be in range 0x${low.toString(16)} .. 0x${high.toString(16)}`);
+}
+function assertCsiIdent(id: any): void {
+    codeRange(id.prefix, 0x3c, 0x3f, 'prefix');
+    codeRange(id.intermediates, 0x20, 0x2f, 'intermediates');
+    const final = typeof id.final === 'string' ? id.final.charCodeAt(0) : NaN;
+    if (!(final >= 0x40 && final <= 0x7e))
+        throw new Error('final must be in range 0x40 .. 0x7e');
+}
+function assertEscIdent(id: any): void {
+    codeRange(id.intermediates, 0x20, 0x2f, 'intermediates');
+    const final = typeof id.final === 'string' ? id.final.charCodeAt(0) : NaN;
+    if (!(final >= 0x30 && final <= 0x7e))
+        throw new Error('final must be in range 0x30 .. 0x7e');
 }
 
 export interface LinkRange {
@@ -39,8 +51,8 @@ export interface Harness {
     /** The #terminal element stub (clientHeight is mutable for resize tests). */
     element: any;
     messages: { name: string; value: any }[];
-    mouseEvents: MouseEventSpec[];
-    pastes: string[];
+    /** xterm.js's protocol/encoding selection; tests set these to simulate DECSETs. */
+    encoding: { protocol: string; encoding: string };
     /** Simulate "xterm finished parsing a write": fires onWriteParsed. */
     parsed(): void;
     /** Registered parser handlers by kind. */
@@ -58,8 +70,6 @@ export async function loadBridge(): Promise<Harness> {
     const source = readFileSync(resolve(import.meta.dir, '../../app/terminal/xterm-term-bridge.js'), 'utf8');
     const frames: (() => void)[] = [];
     const messages: { name: string; value: any }[] = [];
-    const mouseEvents: MouseEventSpec[] = [];
-    const pastes: string[] = [];
     const csiHandlers: { id: any; callback: (params: any) => boolean }[] = [];
     const escHandlers: { id: any; callback: () => boolean }[] = [];
     const element: any = {
@@ -94,17 +104,17 @@ export async function loadBridge(): Promise<Harness> {
         parser = {
             registerOscHandler: () => ({ dispose() {} }),
             registerCsiHandler(id: any, callback: (params: any) => boolean) {
+                assertCsiIdent(id);
                 csiHandlers.push({ id, callback });
                 return { dispose() {} };
             },
             registerEscHandler(id: any, callback: () => boolean) {
+                assertEscIdent(id);
                 escHandlers.push({ id, callback });
                 return { dispose() {} };
             },
         };
-        _linkProviderService = {
-            get linkProviders() { return providers; },
-        };
+        // The real build keeps the link-provider registry on the core.
         _core = {
             element: { classList: { toggle() {} } },
             _renderService: {
@@ -112,15 +122,18 @@ export async function loadBridge(): Promise<Harness> {
                 handleFocus() {},
                 handleBlur() {},
             },
-            // xterm.js's own encoder: the bridge hands it {col,row,button,action};
-            // it emits SGR here (DECSET 1006 assumed) via onData like the real one.
+            _linkProviderService: {
+                get linkProviders() { return providers; },
+            },
+            // The bridge runs xterm with disableStdin, under which xterm.js's
+            // coreService.triggerDataEvent is a no-op: triggerMouseEvent and
+            // term.paste() therefore never deliver bytes. They throw here so a
+            // bridge that relies on them fails loudly instead of silently.
             coreMouseService: {
-                triggerMouseEvent(event: MouseEventSpec) {
-                    mouseEvents.push(event);
-                    const code = event.button === 4 ? 64 + event.action : event.button;
-                    const final = event.button === 4 ? 'M' : (event.action === 0 ? 'm' : 'M');
-                    dataCallback?.(`${ESC}[<${code};${event.col + 1};${event.row + 1}${final}`);
-                    return true;
+                activeProtocol: 'NONE',
+                activeEncoding: 'DEFAULT',
+                triggerMouseEvent() {
+                    throw new Error('triggerMouseEvent routes through triggerDataEvent, which disableStdin drops');
                 },
             },
         };
@@ -142,12 +155,8 @@ export async function loadBridge(): Promise<Harness> {
         hasSelection() { return false; }
         clearSelection() {}
         selectAll() {}
-        // Mirrors xterm.js Terminal.paste(): bracketed paste wraps when the
-        // DECSET 2004 mode is on; newlines always become CR.
-        paste(text: string) {
-            pastes.push(text);
-            const body = text.replace(/\r?\n/g, '\r');
-            dataCallback?.(this.modes.bracketedPasteMode ? `${ESC}[200~${body}${ESC}[201~` : body);
+        paste() {
+            throw new Error('term.paste() routes through triggerDataEvent, which disableStdin drops');
         }
     }
     class FitAddon { fit() { fits++; } }
@@ -162,7 +171,7 @@ export async function loadBridge(): Promise<Harness> {
     };
     runInNewContext(source, {
         window, document: { getElementById: () => element, documentElement: { style: { setProperty() {} } } },
-        Uint8Array, setTimeout, clearTimeout, URL, performance,
+        Uint8Array, setTimeout, clearTimeout, URL, performance, TextEncoder,
         requestAnimationFrame: (fn: () => void) => { frames.push(fn); return frames.length; },
         ResizeObserver: class { constructor(fn: () => void) { resizeObserverCallback = fn; } observe() {} },
     });
@@ -178,7 +187,13 @@ export async function loadBridge(): Promise<Harness> {
     flush();
     messages.length = 0;
     return {
-        window, terminal, element, messages, mouseEvents, pastes, csiHandlers, escHandlers,
+        window, terminal, element, messages, csiHandlers, escHandlers,
+        encoding: {
+            get protocol() { return terminal._core.coreMouseService.activeProtocol; },
+            set protocol(value: string) { terminal._core.coreMouseService.activeProtocol = value; },
+            get encoding() { return terminal._core.coreMouseService.activeEncoding; },
+            set encoding(value: string) { terminal._core.coreMouseService.activeEncoding = value; },
+        },
         fits: () => fits,
         resize: () => resizeObserverCallback(),
         parsed() {

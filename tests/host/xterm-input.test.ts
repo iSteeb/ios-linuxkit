@@ -149,22 +149,47 @@ test('paste is bracketed only when the program enabled DECSET 2004', async () =>
     h.parsed();
     h.messages.length = 0;
     h.window.exports.paste('echo a\necho b\n');
-    expect(h.pastes).toEqual(['ls\r\npwd\n', 'echo a\necho b\n']);
     expect(sentInput(h)).toEqual([`${ESC}[200~echo a\recho b\r${ESC}[201~`]);
 
     h.window.exports.paste('');
     expect(sentInput(h)).toHaveLength(1);
 });
 
+test('encodeMouseSequence: SGR, SGR pixels, legacy byte formats, modifiers, releases', () => {
+    const e = (event: any, encoding: string) => helpers.encodeMouseSequence(event, encoding);
+    expect(e({button: 'left', action: 'press', col: 4, row: 6}, 'SGR')).toBe(`${ESC}[<0;5;7M`);
+    expect(e({button: 'left', action: 'release', col: 4, row: 6}, 'SGR')).toBe(`${ESC}[<0;5;7m`);
+    expect(e({button: 'wheelUp', action: 'press', col: 16, row: 20}, 'SGR')).toBe(`${ESC}[<64;17;21M`);
+    expect(e({button: 'wheelDown', action: 'press', col: 16, row: 20}, 'SGR')).toBe(`${ESC}[<65;17;21M`);
+    expect(e({button: 'right', action: 'press', col: 0, row: 0, shift: true, ctrl: true}, 'SGR')).toBe(`${ESC}[<22;1;1M`);
+    // SGR pixels uses pixel coordinates.
+    expect(e({button: 'left', action: 'press', col: 4, row: 6, x: 120.4, y: 99.6}, 'SGR_PIXELS')).toBe(`${ESC}[<0;120;100M`);
+    // Legacy default byte format: three values offset by 32; release = button 3.
+    expect(e({button: 'left', action: 'press', col: 4, row: 6}, 'DEFAULT')).toBe(`${ESC}[M ${String.fromCharCode(37)}${String.fromCharCode(39)}`);
+    expect(e({button: 'left', action: 'release', col: 4, row: 6}, 'DEFAULT')).toBe(`${ESC}[M#${String.fromCharCode(37)}${String.fromCharCode(39)}`);
+    // UTF-8 mode: the values as UTF-8 bytes (133 -> 0xC2 0x85).
+    const utf8 = e({button: 'left', action: 'press', col: 100, row: 0}, 'UTF8');
+    expect(Array.from(utf8, (c) => c.charCodeAt(0))).toEqual([0x1b, 0x5b, 0x4d, 32, 0xc2, 0x85, 33]);
+    // No wheel in the legacy formats; unknown button -> nothing.
+    expect(e({button: 'wheelUp', action: 'press', col: 1, row: 1}, 'DEFAULT')).toBe('');
+    expect(e({button: 'wheelUp', action: 'press', col: 1, row: 1}, 'UTF8')).toBe('');
+    expect(e({button: 'thumb', action: 'press', col: 1, row: 1}, 'SGR')).toBe('');
+});
+
+test('encodePaste normalizes newlines and wraps on request', () => {
+    expect(helpers.encodePaste('a\r\nb\nc\rd', false)).toBe('a\rb\rc\rd');
+    expect(helpers.encodePaste('x\ny', true)).toBe(`${ESC}[200~x\ry${ESC}[201~`);
+});
+
 test('tap opens links first, then clicks in mouse mode, else clears the selection', async () => {
     const h = await loadBridge();
-    // A provider answering for row 120 (baseY 100 + viewport row 20).
+    // Providers are asked for 1-based rows: baseY 100 + viewport row 20 + 1.
     h.setProviders([{
         provideLinks(row, done) {
-            done(row === 120 ? [{text: 'https://example.com/docs', range: {start: {x: 10, y: 120}, end: {x: 32, y: 120}}}] : []);
+            done(row === 121 ? [{text: 'https://example.com/docs', range: {start: {x: 10, y: 121}, end: {x: 32, y: 121}}}] : []);
         },
     }]);
-    // (100, 200) -> col 16, row 20. Inside the link -> opened, nothing sent.
+    // (100, 200) -> col 16, row 20 -> asked as (17, 121). Inside the link -> opened, nothing sent.
     h.window.exports.tapAt(100, 200);
     await Promise.resolve();
     expect(messagesNamed(h, 'openLink')).toEqual(['https://example.com/docs']);
@@ -176,16 +201,36 @@ test('tap opens links first, then clicks in mouse mode, else clears the selectio
     expect(messagesNamed(h, 'openLink')).toEqual(['https://example.com/docs']);
     expect(sentInput(h)).toEqual([]);
 
-    // Mouse reporting on: a tap is a left click (press + release) there.
+    // Mouse reporting on (tmux: VT200 + SGR): a tap is a left click (press +
+    // release) there.
     h.terminal.modes.mouseTrackingMode = 'vt200';
+    h.encoding.protocol = 'VT200';
+    h.encoding.encoding = 'SGR';
     h.parsed();
     h.window.exports.tapAt(400, 200);
     await Promise.resolve();
-    expect(h.mouseEvents).toEqual([
-        { col: 66, row: 20, button: 0, action: 1, ctrl: false, alt: false, shift: false },
-        { col: 66, row: 20, button: 0, action: 0, ctrl: false, alt: false, shift: false },
-    ]);
     expect(sentInput(h)).toEqual([`${ESC}[<0;67;21M`, `${ESC}[<0;67;21m`]);
+});
+
+test('taps in the legacy mouse format deliver raw bytes, not UTF-8', async () => {
+    const h = await loadBridge();
+    h.terminal.modes.mouseTrackingMode = 'vt200';
+    h.encoding.protocol = 'VT200';
+    h.encoding.encoding = 'DEFAULT';
+    h.parsed();
+    // col 66, row 20 -> values 0+32, 67+32, 21+32 (all < 128): plain text is fine.
+    h.window.exports.tapAt(400, 200);
+    await Promise.resolve();
+    expect(sentInput(h)).toEqual([`${ESC}[M ${String.fromCharCode(99)}${String.fromCharCode(53)}`, `${ESC}[M#${String.fromCharCode(99)}${String.fromCharCode(53)}`]);
+    h.messages.length = 0;
+    // col 100 on a wide grid (x = 603): 101+32 = 133 >= 0x80 -> must travel as
+    // byte values, never UTF-8 encoded.
+    h.terminal.cols = 200;
+    h.window.exports.tapAt(603, 200);
+    await Promise.resolve();
+    const press = sentInput(h)[0] as number[];
+    expect(Array.isArray(press)).toBe(true);
+    expect(press).toEqual([0x1b, 0x5b, 0x4d, 32, 133, 53]);
 });
 
 test('non-http links are never opened', async () => {

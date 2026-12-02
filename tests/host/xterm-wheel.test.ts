@@ -8,17 +8,25 @@ import { ESC, loadBridge, messagesNamed, sentInput } from './xterm-harness';
 // screen without mouse reporting). Native is told via setWheelMode when pans
 // must stop scrolling the native scrollview.
 
+// What xterm.js parses from tmux's `\x1b[?1000h\x1b[?1006h`: VT200 tracking, SGR encoding.
+function mouseOn(h: any, protocol = 'VT200', encoding = 'SGR') {
+    h.terminal.modes.mouseTrackingMode = protocol === 'X10' ? 'x10' : protocol === 'ANY' ? 'any' : protocol === 'DRAG' ? 'drag' : 'vt200';
+    h.encoding.protocol = protocol;
+    h.encoding.encoding = encoding;
+    h.parsed();
+}
+
 test('mouse reporting switches pan routing on and off via term.modes', async () => {
     const h = await loadBridge();
     h.window.exports.write(`${ESC}[?1000h`);
-    h.terminal.modes.mouseTrackingMode = 'vt200'; // what xterm.js parses from DECSET 1000
-    h.parsed();
+    mouseOn(h);
     expect(messagesNamed(h, 'setWheelMode')).toEqual([true]);
     expect(sentInput(h)).toEqual([]);
 
     h.messages.length = 0;
     h.window.exports.write(`${ESC}[?1000l`);
     h.terminal.modes.mouseTrackingMode = 'none';
+    h.encoding.protocol = 'NONE';
     h.parsed();
     expect(messagesNamed(h, 'setWheelMode')).toEqual([false]);
 });
@@ -53,32 +61,39 @@ test('nativeWheel in mouse mode goes through xterm\'s mouse encoder under the to
     // Inert while native owns scrolling.
     h.window.exports.nativeWheel(-25, 100, 200);
     expect(sentInput(h)).toEqual([]);
-    expect(h.mouseEvents).toEqual([]);
 
-    h.terminal.modes.mouseTrackingMode = 'drag';
-    h.parsed();
+    mouseOn(h, 'DRAG');
     h.messages.length = 0;
 
-    // Finger up (negative dy) = wheel up = button 4, action 0. Cell 6x10,
-    // tick = 20px. (100, 200) -> col 16, row 20 -> SGR coords 17;21.
+    // Finger up (negative dy) = wheel up = SGR button 64. Cell 6x10, tick = 20px.
+    // (100, 200) -> col 16, row 20 -> SGR coords 17;21.
     h.window.exports.nativeWheel(-25, 100, 200);
-    expect(h.mouseEvents).toEqual([{ col: 16, row: 20, button: 4, action: 0, ctrl: false, alt: false, shift: false }]);
     expect(sentInput(h)).toEqual([`${ESC}[<64;17;21M`]);
 
-    // Finger down (positive dy) = wheel down; sub-tick deltas accumulate.
+    // Finger down (positive dy) = wheel down (65); sub-tick deltas accumulate.
     h.messages.length = 0;
-    h.mouseEvents.length = 0;
     h.window.exports.nativeWheel(10, 0, 0);   // remainder 10 — no tick
     h.window.exports.nativeWheel(10, 0, 0);   // remainder 20 — one tick
     h.window.exports.nativeWheel(10, 0, 0);   // remainder 10 — no tick
-    expect(h.mouseEvents.map((e) => e.action)).toEqual([1]);
     expect(sentInput(h)).toEqual([`${ESC}[<65;1;1M`]);
+});
+
+test('legacy mouse encodings: X10 protocol drops wheel, UTF-8 mode sends UTF-8 bytes', async () => {
+    const h = await loadBridge();
+    // DECSET 1000 without 1006 -> VT200 tracking in the default byte format: no wheel.
+    mouseOn(h, 'VT200', 'DEFAULT');
+    h.messages.length = 0;
+    h.window.exports.nativeWheel(-25, 100, 200);
+    expect(sentInput(h)).toEqual([]);
+    // DECSET 1005 (UTF-8) cannot carry wheel either.
+    h.encoding.encoding = 'UTF8';
+    h.window.exports.nativeWheel(-25, 100, 200);
+    expect(sentInput(h)).toEqual([]);
 });
 
 test('nativeWheel clamps coordinates into the grid', async () => {
     const h = await loadBridge();
-    h.terminal.modes.mouseTrackingMode = 'any';
-    h.parsed();
+    mouseOn(h, 'ANY');
     h.messages.length = 0;
     // Far outside the grid clamps to the last cell (80x30 -> 79;29, 1-based 80;30).
     h.window.exports.nativeWheel(-25, 100000, 100000);
@@ -109,5 +124,4 @@ test('nativeWheel stays inert once the program releases the screen', async () =>
     h.messages.length = 0;
     h.window.exports.nativeWheel(-40, 100, 200);
     expect(sentInput(h)).toEqual([]);
-    expect(h.mouseEvents).toEqual([]);
 });

@@ -165,8 +165,10 @@ const EXTRA_KEY_TOKENS = {
 /**
  * Finds the link a cell belongs to the way xterm.js hover does: ask every
  * registered link provider for the row, then inclusive-test the linearized
- * cell index against each link range. `row` is viewport-relative, `ydisp`
- * the buffer's scroll offset. Calls `done(link | null)` once all replied.
+ * cell index against each link range. Providers take and report 1-based rows
+ * and columns (verified against the vendored xterm.js 6 and its addons);
+ * callers pass `col`/`row` in that convention plus the buffer's scroll offset
+ * `ydisp`. Calls `done(link | null)` once all replied.
  */
 function linkAtPosition(providers, cols, ydisp, col, row, done) {
     const target = row + ydisp;
@@ -202,9 +204,65 @@ function isOpenableUrl(text) {
     }
 }
 
+// ── Mouse and paste encoders ──────────────────────────────────────────────
+// xterm.js runs with disableStdin (native owns the keyboard), and its
+// coreService.triggerDataEvent is a no-op in that mode — so xterm's own mouse
+// encoder (triggerMouseEvent) and term.paste() never deliver bytes. The bridge
+// therefore takes only the *protocol state* from xterm.js (which DECSETs the
+// program enabled) and encodes here, delivering through native.sendInput.
+
+/** Modifier bits for mouse button codes (xterm): shift +4, alt +8, ctrl +16. */
+function mouseModifierBits(mods) {
+    return (mods && mods.shift ? 4 : 0) | (mods && mods.alt ? 8 : 0) | (mods && mods.ctrl ? 16 : 0);
+}
+
+/**
+ * Encodes one mouse event as a "byte string" (char codes are bytes).
+ * `event` = {button: 'left'|'middle'|'right'|'wheelUp'|'wheelDown', action:
+ * 'press'|'release', col, row (0-based cells), x, y (pixels, optional), shift,
+ * alt, ctrl}. `encoding` is xterm.js's active one: 'SGR', 'SGR_PIXELS' (ASCII
+ * text), 'UTF8' (UTF-8 bytes of the legacy values) or 'DEFAULT' (X10 byte
+ * format). Returns '' when the encoding cannot express the event (the legacy
+ * formats carry no wheel buttons).
+ */
+function encodeMouseSequence(event, encoding) {
+    const base = {left: 0, middle: 1, right: 2, wheelUp: 64, wheelDown: 65}[event.button];
+    if (base === undefined)
+        return '';
+    const wheel = event.button === 'wheelUp' || event.button === 'wheelDown';
+    const code = base + mouseModifierBits(event);
+    if (encoding === 'SGR' || encoding === 'SGR_PIXELS') {
+        const col = encoding === 'SGR_PIXELS' ? Math.max(0, Math.round(event.x ?? 0)) : event.col + 1;
+        const row = encoding === 'SGR_PIXELS' ? Math.max(0, Math.round(event.y ?? 0)) : event.row + 1;
+        // SGR: 'M' press/wheel, 'm' release (releases carry the released button).
+        const final = !wheel && event.action === 'release' ? 'm' : 'M';
+        return `\x1b[<${code};${col};${row}${final}`;
+    }
+    if (wheel)
+        return '';
+    // DEFAULT / UTF8: ESC [ M then three values offset by 32; a release is
+    // reported with button 3 ("no button") in the legacy formats.
+    const button = event.action === 'release' ? 3 : code;
+    const values = [button + 32, event.col + 1 + 32, event.row + 1 + 32];
+    if (values.some((v) => v > 255))
+        return '';
+    const text = String.fromCodePoint(...values);
+    if (encoding === 'UTF8') {
+        const utf8 = new TextEncoder().encode(text);
+        return `\x1b[M${String.fromCharCode(...utf8)}`;
+    }
+    return `\x1b[M${text}`;
+}
+
+/** Paste bytes: newlines become CR (terminal convention); wrapped as a paste when DECSET 2004 is on. */
+function encodePaste(text, bracketed) {
+    const body = text.replace(/\r?\n/g, '\r');
+    return bracketed ? `\x1b[200~${body}\x1b[201~` : body;
+}
+
 if (typeof module !== 'undefined' && module.exports)
     module.exports = {modesToProps, scrollRouting, modifierParam, legacyControlByte, encodeKey, NAMED_KEYS,
-        EXTRA_KEY_TOKENS, linkAtPosition, isOpenableUrl};
+        EXTRA_KEY_TOKENS, linkAtPosition, isOpenableUrl, encodeMouseSequence, encodePaste};
 
 const __bootXtermBridge = async () => {
     'use strict';
@@ -351,18 +409,17 @@ const __bootXtermBridge = async () => {
         reportSelectionGeometry();
     });
     // xterm.js does not track xterm's modifyOtherKeys (CSI > 4;n m): remember
-    // the level the program asked for so the key encoder can use it. RIS and
-    // DECSTR reset it, as in xterm.
+    // the level the program asked for so the key encoder can use it. RIS (ESC c)
+    // resets it, as in xterm. DECSTR (CSI ! p) cannot be hooked: xterm.js only
+    // accepts the prefixes < = > ? for custom CSI handlers and throws on
+    // anything else, which would abort the boot. Programs that set the level
+    // reset it when they exit (vim, tmux, pi all do).
     term.parser.registerCsiHandler({prefix: '>', final: 'm'}, (params) => {
         if (Array.isArray(params) && Number(params[0]) === 4)
             modifyOtherKeys = Math.max(0, Number(params[1]) || 0);
         return false;
     });
     term.parser.registerEscHandler({final: 'c'}, () => {
-        modifyOtherKeys = 0;
-        return false;
-    });
-    term.parser.registerCsiHandler({prefix: '!', final: 'p'}, () => {
         modifyOtherKeys = 0;
         return false;
     });
@@ -473,17 +530,27 @@ const __bootXtermBridge = async () => {
         }
     }
 
-    // One encoded mouse event through xterm.js's own mouse encoder: it picks
-    // X10 / UTF-8 / SGR / SGR-pixels from the DECSETs the program enabled.
-    // action: 0 = up/release, 1 = down/press, 32 = move; button 4 = wheel
-    // (action 0 up, 1 down), as xterm.js maps DOM events internally.
-    function sendMouseEvent(col, row, button, action) {
+    // One mouse event, encoded here (see encodeMouseSequence) with the
+    // encoding xterm.js selected from the program's DECSETs (1005/1006/1016),
+    // delivered directly to native — xterm's own path is gated by disableStdin.
+    function sendMouseEvent(button, action, col, row, x, y) {
         const service = term._core?.coreMouseService;
         if (!service) {
             native.log('xterm coreMouseService unavailable; mouse event dropped');
             return false;
         }
-        return service.triggerMouseEvent({col, row, button, action, ctrl: false, alt: false, shift: false});
+        if (service.activeProtocol === 'NONE' || service.activeProtocol === undefined)
+            return false;
+        const bytes = encodeMouseSequence({button, action, col, row, x, y}, service.activeEncoding);
+        if (!bytes)
+            return false;
+        // ASCII (SGR forms) goes as text; the legacy byte formats carry bytes
+        // >= 0x80 and must not be UTF-8 encoded on the way to the pty.
+        let raw = false;
+        for (let i = 0; i < bytes.length; i++)
+            raw ||= bytes.charCodeAt(i) > 127;
+        native.sendInput(raw ? Array.from(bytes, (ch) => ch.charCodeAt(0)) : bytes);
+        return true;
     }
 
     window.exports = {
@@ -605,17 +672,17 @@ const __bootXtermBridge = async () => {
                 wheelRemainder = -tickPx;
             // Cell under the touch point — multi-pane tmux layouts route the
             // wheel to the pane the finger is over.
-            const cellAtPoint = cellAt(x, y);
-            if (!cellAtPoint)
+            const here = cellAt(x, y);
+            if (!here)
                 return;
-            const {col, row} = cellAtPoint;
-            const up = ticks < 0;
+            const {col, row} = here;
+            const button = ticks < 0 ? 'wheelUp' : 'wheelDown';
             const count = Math.abs(ticks);
             if (routing === 'mouse') {
                 for (let i = 0; i < count; i++)
-                    sendMouseEvent(col, row, 4, up ? 0 : 1);
+                    sendMouseEvent(button, 'press', col, row, x, y);
             } else {
-                const seq = encodeKey({key: up ? 'Up' : 'Down'}, modeProps);
+                const seq = encodeKey({key: ticks < 0 ? 'Up' : 'Down'}, modeProps);
                 native.sendInput(seq.repeat(count * ALT_SCROLL_LINES));
             }
         },
@@ -630,29 +697,35 @@ const __bootXtermBridge = async () => {
             if (!cell)
                 return;
             const {col, row} = cell;
-            const providers = term._linkProviderService?.linkProviders || [];
-            linkAtPosition(providers, term.cols, term.buffer.active.baseY, col, row, (link) => {
+            // xterm.js keeps the registry of link providers (OSC 8 hyperlinks,
+            // the URL addon) on its core; ask each for the row under the finger.
+            const providers = (term._core?._linkProviderService || term._linkProviderService)?.linkProviders;
+            if (!providers)
+                native.log('xterm link provider service unavailable; taps cannot open links');
+            // Providers use 1-based rows/columns (see linkAtPosition).
+            linkAtPosition(providers || [], term.cols, term.buffer.active.baseY, col + 1, row + 1, (link) => {
                 const url = link && typeof link.text === 'string' ? link.text : '';
                 if (isOpenableUrl(url)) {
                     native.openLink(url);
                     return;
                 }
                 if (modeProps.mouseTracking !== 'none') {
-                    sendMouseEvent(col, row, 0, 1);
-                    sendMouseEvent(col, row, 0, 0);
+                    sendMouseEvent('left', 'press', col, row, x, y);
+                    sendMouseEvent('left', 'release', col, row, x, y);
                     return;
                 }
                 window.exports.clearSelection();
             });
         },
-        // Paste through xterm.js so DECSET 2004 (bracketed paste) wraps the
-        // text and newlines are normalized, exactly like a desktop paste.
-        // Without the wrap, shells and editors treat pasted lines as typed
-        // keystrokes (bash runs them one by one; vim re-indents each line).
+        // Paste as a terminal does it: newlines become CR, and DECSET 2004
+        // (bracketed paste) wraps the text so shells and editors treat it as a
+        // paste instead of typed keystrokes (bash runs pasted lines one by one;
+        // vim re-indents each line deeper). Encoded here: xterm's term.paste
+        // is gated by disableStdin.
         paste(text) {
             if (typeof text !== 'string' || text.length === 0)
                 return;
-            term.paste(text);
+            native.sendInput(encodePaste(text, modeProps.bracketedPaste));
         },
         // Hardware/software key with modifiers: `bits` = 1 shift, 2 alt,
         // 4 ctrl, 8 meta. Encoded against the current terminal modes.

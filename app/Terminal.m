@@ -215,9 +215,24 @@ static NSMapTable<NSUUID *, Terminal *> *terminalsByUUID;
     } else if ([message.name isEqualToString:@"log"]) {
         NSLog(@"%@", message.body);
     } else if ([message.name isEqualToString:@"sendInput"]) {
-        if (![message.body isKindOfClass:NSString.class])
-            return;
-        NSData *data = [message.body dataUsingEncoding:NSUTF8StringEncoding];
+        NSData *data = nil;
+        if ([message.body isKindOfClass:NSString.class]) {
+            data = [message.body dataUsingEncoding:NSUTF8StringEncoding];
+        } else if ([message.body isKindOfClass:NSArray.class]) {
+            // Raw bytes from the frontend (legacy mouse encodings carry values
+            // >= 0x80 that must not be UTF-8 encoded on the way to the pty).
+            NSMutableData *raw = [NSMutableData dataWithCapacity:message.body.count];
+            for (id value in message.body) {
+                if (![value isKindOfClass:NSNumber.class])
+                    return;
+                NSInteger byte = [value integerValue];
+                if (byte < 0 || byte > 255)
+                    return;
+                uint8_t b = (uint8_t)byte;
+                [raw appendBytes:&b length:1];
+            }
+            data = raw;
+        }
         if (data == nil)
             return;
         [self sendInput:data];
