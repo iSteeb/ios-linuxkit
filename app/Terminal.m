@@ -221,8 +221,9 @@ static NSMapTable<NSUUID *, Terminal *> *terminalsByUUID;
         } else if ([message.body isKindOfClass:NSArray.class]) {
             // Raw bytes from the frontend (legacy mouse encodings carry values
             // >= 0x80 that must not be UTF-8 encoded on the way to the pty).
-            NSMutableData *raw = [NSMutableData dataWithCapacity:message.body.count];
-            for (id value in message.body) {
+            NSArray *byteValues = message.body;
+            NSMutableData *raw = [NSMutableData dataWithCapacity:byteValues.count];
+            for (id value in byteValues) {
                 if (![value isKindOfClass:NSNumber.class])
                     return;
                 NSInteger byte = [value integerValue];
