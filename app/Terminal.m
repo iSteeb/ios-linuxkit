@@ -36,6 +36,17 @@ typedef struct linux_tty *tty_t;
 
 @property DelayedUITask *refreshTask;
 @property BOOL applicationCursor;
+// Set once the loaded frontend announced exports.nativeKey (xterm.js bridge);
+// the Ghostty frontend keeps native's legacy key encoding.
+@property BOOL keyEncoder;
+// Terminal mode flags mirrored from the frontend (propUpdate) — the guest
+// program's DECSET state, owned by xterm.js. See syncModes in
+// xterm-term-bridge.js; input encoding and routing read them there.
+@property (nonatomic, copy) NSString *mouseTracking;   // none | x10 | vt200 | drag | any
+@property BOOL altScreen;
+@property BOOL bracketedPaste;
+@property BOOL sendFocus;
+@property NSInteger modifyOtherKeys;
 @property (nonatomic) NSUInteger windowSizeRequestID;
 @property (nonatomic) int lastWindowCols;
 @property (nonatomic) int lastWindowRows;
@@ -232,6 +243,18 @@ static NSMapTable<NSUUID *, Terminal *> *terminalsByUUID;
         NSString *property = body[0];
         if ([property isEqualToString:@"applicationCursor"] && [body[1] isKindOfClass:NSNumber.class])
             self.applicationCursor = [body[1] boolValue];
+        else if ([property isEqualToString:@"keyEncoder"] && [body[1] isKindOfClass:NSNumber.class])
+            self.keyEncoder = [body[1] boolValue];
+        else if ([property isEqualToString:@"mouseTracking"] && [body[1] isKindOfClass:NSString.class])
+            self.mouseTracking = body[1];
+        else if ([property isEqualToString:@"altScreen"] && [body[1] isKindOfClass:NSNumber.class])
+            self.altScreen = [body[1] boolValue];
+        else if ([property isEqualToString:@"bracketedPaste"] && [body[1] isKindOfClass:NSNumber.class])
+            self.bracketedPaste = [body[1] boolValue];
+        else if ([property isEqualToString:@"sendFocus"] && [body[1] isKindOfClass:NSNumber.class])
+            self.sendFocus = [body[1] boolValue];
+        else if ([property isEqualToString:@"modifyOtherKeys"] && [body[1] isKindOfClass:NSNumber.class])
+            self.modifyOtherKeys = [body[1] integerValue];
     }
 }
 

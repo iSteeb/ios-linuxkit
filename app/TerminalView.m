@@ -163,6 +163,14 @@ struct rowcol {
 
 static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight", @"newScrollTop", @"openLink", @"selectionRect", @"newOutput", @"setWheelMode"};
 
+// JSON string literal (quotes, backslashes and control characters escaped),
+// safe to inline into evaluateJavaScript.
+static NSString *TerminalJSONString(NSString *string) {
+    NSData *data = [NSJSONSerialization dataWithJSONObject:string options:NSJSONWritingFragmentsAllowed error:nil];
+    NSString *json = data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
+    return json ?: @"\"\"";
+}
+
 - (void)setTerminal:(Terminal *)terminal {
     if (_terminal) {
         [_terminal removeObserver:self forKeyPath:@"loaded"];
@@ -375,9 +383,11 @@ static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight",
     } else if ([message.name isEqualToString:@"newOutput"]) {
         [self showOutputPill];
     } else if ([message.name isEqualToString:@"setWheelMode"]) {
-        // A guest program (tmux `mouse on`, vim mouse=a) switched the terminal
-        // to mouse reporting: it owns the screen, so panning must become wheel
-        // events instead of scrollback scrolling (see wheelPanned:).
+        // A guest program owns scrolling — mouse reporting on (tmux `mouse on`,
+        // vim mouse=a, htop) or the alternate screen without scrollback (less,
+        // man): finger pans must reach the guest as wheel events / cursor keys
+        // instead of scrolling the native scrollview (see wheelPanned:). The
+        // frontend decides from xterm.js's own mode state (syncModes).
         self.wheelMode = [message.body isKindOfClass:NSNumber.class] && [message.body boolValue];
         [self syncWheelMode];
     }
@@ -552,9 +562,17 @@ static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight",
 
 - (void)paste:(id)sender {
     NSString *string = UIPasteboard.generalPasteboard.string;
-    if (string) {
-        [self insertText:string];
+    if (string == nil || string.length == 0)
+        return;
+    // Through the frontend, so DECSET 2004 (bracketed paste) wraps the text:
+    // shells and editors then treat it as a paste instead of typed keystrokes
+    // (bash runs pasted lines one by one, vim re-indents each deeper otherwise).
+    if (self.terminal.loaded && self.terminal.webView != nil) {
+        NSString *script = [NSString stringWithFormat:@"exports.paste(%@)", TerminalJSONString(string)];
+        [self.terminal.webView evaluateJavaScript:script completionHandler:nil];
+        return;
     }
+    [self insertText:string];
 }
 
 #pragma mark - Selection handles and auto-copy
@@ -686,9 +704,19 @@ static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight",
 - (void)singleTapped:(UITapGestureRecognizer *)gesture {
     if ([self tapIsOnSelectionHandle:[gesture locationInView:self]])
         return;
-    // A deliberate tap clears a live selection. It never touches the keyboard.
-    if (self.terminal.loaded)
+    if (!self.terminal.loaded || self.terminal.webView == nil)
+        return;
+    // A deliberate tap clears a live selection first. Otherwise the frontend
+    // decides what the tap means (exports.tapAt): a link under the finger
+    // opens; with mouse reporting on (tmux `mouse on`, htop, vim mouse=a) it
+    // is a left click; else nothing. It never touches the keyboard.
+    if (self.selectionStartHandle != nil) {
         [self.terminal.webView evaluateJavaScript:@"exports.clearSelection()" completionHandler:nil];
+        return;
+    }
+    CGPoint pointInWebView = [gesture locationInView:self.terminal.webView];
+    [self.terminal.webView evaluateJavaScript:[NSString stringWithFormat:@"exports.tapAt(%f,%f)", pointInWebView.x, pointInWebView.y]
+                          completionHandler:nil];
 }
 
 #pragma mark - Selection edge auto-scroll
@@ -872,7 +900,7 @@ static CGFloat const AutoscrollMaxVelocity = 2400;
         [self hideSelectionLoupe];
         [self stopAutoscroll];
         if (self.selectionDragMode) {
-            self.scrollbarView.scrollEnabled = YES;
+            self.scrollbarView.scrollEnabled = !self.wheelMode;
             // Auto-copy is the copy UX: every settled selection copies.
             [self copySelectionToPasteboard];
         }
@@ -883,7 +911,7 @@ static CGFloat const AutoscrollMaxVelocity = 2400;
         [self hideSelectionLoupe];
         [self stopAutoscroll];
         if (self.selectionDragMode)
-            self.scrollbarView.scrollEnabled = YES;
+            self.scrollbarView.scrollEnabled = !self.wheelMode;
         self.selectionDragMode = NO;
     }
 }
@@ -1002,39 +1030,125 @@ static CGFloat const AutoscrollMaxVelocity = 2400;
 
 #pragma mark Hardware Keyboard
 
+// UIKit's opaque key-input constants -> key names the frontend's encoder
+// understands (NAMED_KEYS in xterm-term-bridge.js); single characters pass through.
+static NSString *TerminalKeyName(NSString *input) {
+    static NSDictionary<NSString *, NSString *> *names;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        names = @{
+            UIKeyInputUpArrow: @"Up", UIKeyInputDownArrow: @"Down",
+            UIKeyInputLeftArrow: @"Left", UIKeyInputRightArrow: @"Right",
+            UIKeyInputEscape: @"Escape",
+            UIKeyInputHome: @"Home", UIKeyInputEnd: @"End",
+            UIKeyInputPageUp: @"PageUp", UIKeyInputPageDown: @"PageDown",
+            UIKeyInputF1: @"F1", UIKeyInputF2: @"F2", UIKeyInputF3: @"F3", UIKeyInputF4: @"F4",
+            UIKeyInputF5: @"F5", UIKeyInputF6: @"F6", UIKeyInputF7: @"F7", UIKeyInputF8: @"F8",
+            UIKeyInputF9: @"F9", UIKeyInputF10: @"F10", UIKeyInputF11: @"F11", UIKeyInputF12: @"F12",
+            @"\t": @"Tab", @"\r": @"Enter",
+        };
+    });
+    return names[input] ?: input;
+}
+
 - (void)handleKeyCommand:(UIKeyCommand *)command {
     NSString *key = command.input;
-    if (command.modifierFlags == 0) {
-        if ([key isEqualToString:@"`"] && UserPreferences.shared.backtickMapEscape)
-            key = UIKeyInputEscape;
-        if ([key isEqualToString:UIKeyInputEscape])
-            key = @"\x1b";
-        else if ([key isEqualToString:UIKeyInputUpArrow])
-            key = [self.terminal arrow:'A'];
-        else if ([key isEqualToString:UIKeyInputDownArrow])
-            key = [self.terminal arrow:'B'];
-        else if ([key isEqualToString:UIKeyInputLeftArrow])
-            key = [self.terminal arrow:'D'];
-        else if ([key isEqualToString:UIKeyInputRightArrow])
-            key = [self.terminal arrow:'C'];
-        [self insertText:key];
-    } else if (command.modifierFlags & UIKeyModifierShift) {
-        [self insertText:[key uppercaseString]];
-    } else if (command.modifierFlags & UIKeyModifierAlternate) {
-        [self insertText:[@"\x1b" stringByAppendingString:key]];
-    } else if (command.modifierFlags & UIKeyModifierAlphaShift) {
-        [self handleCapsLockWithCommand:command];
-    } else if (command.modifierFlags & UIKeyModifierControl || command.modifierFlags & UIKeyModifierAlphaShift) {
-        if (key.length == 0)
+    UIKeyModifierFlags flags = command.modifierFlags;
+    TerminalKeyModifier mods = 0;
+    if (flags & UIKeyModifierShift) mods |= TerminalKeyModifierShift;
+    if (flags & UIKeyModifierAlternate) mods |= TerminalKeyModifierAlt;
+    if (flags & UIKeyModifierControl) mods |= TerminalKeyModifierCtrl;
+    if (flags & UIKeyModifierCommand) mods |= TerminalKeyModifierMeta;
+    // Caps Lock mapping. UIKit reports the Caps Lock key itself as a command
+    // only on pre-iOS-13 (see keyCommands); Escape sends Escape, Control adds
+    // the Ctrl modifier to the key pressed with it.
+    CapsLockMapping capsLock = UserPreferences.shared.capsLockMapping;
+    if ((flags & UIKeyModifierAlphaShift) && capsLock != CapsLockMapNone) {
+        if (key.length == 0) {
+            if (capsLock == CapsLockMapEscape)
+                [self sendKey:@"Escape" modifiers:0];
             return;
-        if ([key isEqualToString:@"2"])
-            key = @"@";
-        else if ([key isEqualToString:@"6"])
-            key = @"^";
-        else if ([key isEqualToString:@"-"])
-            key = @"_";
-        [self insertControlChar:[key characterAtIndex:0]];
+        }
+        if (capsLock == CapsLockMapControl)
+            mods |= TerminalKeyModifierCtrl;
     }
+    if (key.length == 0)
+        return;
+    if ([key isEqualToString:@"`"] && UserPreferences.shared.backtickMapEscape && mods == 0)
+        key = @"Escape";
+    [self sendKey:TerminalKeyName(key) modifiers:mods];
+}
+
+- (void)sendKey:(NSString *)key modifiers:(TerminalKeyModifier)modifiers {
+    if (modifiers & TerminalKeyModifierMeta)
+        return; // Command is reserved for app shortcuts
+    TerminalKeyModifier mods = modifiers;
+    // Same Ctrl-bar rule as typed text: one-shot unless the bar key is held.
+    if (self.controlKey.selected) {
+        if (!self.controlKey.highlighted)
+            self.controlKey.selected = NO;
+        mods |= TerminalKeyModifierCtrl;
+    }
+    if (self.terminal.loaded && self.terminal.keyEncoder && self.terminal.webView != nil) {
+        // The frontend encodes against the guest's live modes (application
+        // cursor keys, modifyOtherKeys...): encodeKey in xterm-term-bridge.js.
+        // Frontends without that capability (Ghostty) use the legacy path below.
+        NSString *script = [NSString stringWithFormat:@"exports.nativeKey(%@, %lu)", TerminalJSONString(key), (unsigned long)mods];
+        [self.terminal.webView evaluateJavaScript:script completionHandler:nil];
+        return;
+    }
+    [self sendKeyBeforeFrontendLoads:key modifiers:mods];
+}
+
+// Startup fallback: the pty is already running before the frontend has
+// loaded (boot messages, early typing). Legacy encodings only, so keys
+// still reach the guest; mode-aware encoding starts with the frontend.
+- (void)sendKeyBeforeFrontendLoads:(NSString *)key modifiers:(TerminalKeyModifier)mods {
+    BOOL ctrl = (mods & TerminalKeyModifierCtrl) != 0;
+    BOOL alt = (mods & TerminalKeyModifierAlt) != 0;
+    BOOL shift = (mods & TerminalKeyModifierShift) != 0;
+    if (key.length == 1) {
+        // Control wins over Shift and Alt (Ctrl+Shift+x is a control char,
+        // not a capital letter); Alt prefixes the shifted character.
+        if (ctrl) {
+            if ([key isEqualToString:@"2"]) key = @"@";
+            else if ([key isEqualToString:@"6"]) key = @"^";
+            else if ([key isEqualToString:@"-"]) key = @"_";
+            [self insertControlChar:[key characterAtIndex:0]];
+        } else if (alt) {
+            [self insertText:[@"\x1b" stringByAppendingString:shift ? key.uppercaseString : key]];
+        } else {
+            [self insertText:shift ? key.uppercaseString : key];
+        }
+        return;
+    }
+    if ([key isEqualToString:@"Escape"]) { [self insertText:@"\x1b"]; return; }
+    if ([key isEqualToString:@"Tab"]) { [self insertText:shift ? @"\x1b[Z" : @"\t"]; return; }
+    if ([key isEqualToString:@"Enter"]) { [self insertText:@"\r"]; return; }
+    unichar direction = [key isEqualToString:@"Up"] ? 'A' : [key isEqualToString:@"Down"] ? 'B'
+        : [key isEqualToString:@"Right"] ? 'C' : [key isEqualToString:@"Left"] ? 'D' : 0;
+    if (direction) {
+        if (mods == 0) {
+            [self insertText:[self.terminal arrow:direction]];
+        } else {
+            unsigned long m = 1 + (shift ? 1 : 0) + (alt ? 2 : 0) + (ctrl ? 4 : 0);
+            [self insertText:[NSString stringWithFormat:@"\x1b[1;%lu%c", m, direction]];
+        }
+        return;
+    }
+    static NSDictionary<NSString *, NSString *> *bare;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        bare = @{
+            @"Home": @"\x1b[H", @"End": @"\x1b[F", @"PageUp": @"\x1b[5~", @"PageDown": @"\x1b[6~",
+            @"F1": @"\x1bOP", @"F2": @"\x1bOQ", @"F3": @"\x1bOR", @"F4": @"\x1bOS",
+            @"F5": @"\x1b[15~", @"F6": @"\x1b[17~", @"F7": @"\x1b[18~", @"F8": @"\x1b[19~",
+            @"F9": @"\x1b[20~", @"F10": @"\x1b[21~", @"F11": @"\x1b[23~", @"F12": @"\x1b[24~",
+        };
+    });
+    if (mods == 0 && bare[key] != nil)
+        [self insertText:bare[key]];
+    // Modified navigation/function keys need the frontend's encoder.
 }
 
 static const char *alphabet = "abcdefghijklmnopqrstuvwxyz";
@@ -1046,10 +1160,39 @@ static const char *metaKeys = "abcdefghijklmnopqrstuvwxyz0123456789-=[]\\;',./";
         return _keyCommands;
     _keyCommands = [NSMutableArray new];
     [self addKeys:controlKeys withModifiers:UIKeyModifierControl];
-    for (NSString *specialKey in @[UIKeyInputEscape, UIKeyInputUpArrow, UIKeyInputDownArrow,
-                                   UIKeyInputLeftArrow, UIKeyInputRightArrow, @"\t"]) {
+    // Navigation keys, bare: Esc, arrows, Home/End/PgUp/PgDn, Tab.
+    for (NSString *specialKey in @[UIKeyInputEscape, UIKeyInputUpArrow, UIKeyInputDownArrow, UIKeyInputLeftArrow, UIKeyInputRightArrow,
+                                   UIKeyInputHome, UIKeyInputEnd, UIKeyInputPageUp, UIKeyInputPageDown, @"\t"]) {
         [self addKey:specialKey withModifiers:0];
     }
+    // Modified navigation keys and F1–F12 (iOS 15 constants): Shift, Ctrl,
+    // Option-as-Alt (only when the Option mapping says so) and their pairs —
+    // the CSI 1;m / CSI n;m forms ble.sh, vim, tmux and less expect. Without
+    // these UIKit drops the key entirely (no text for a modified arrow).
+    NSMutableArray<NSNumber *> *modSets = [NSMutableArray arrayWithArray:@[
+        @(UIKeyModifierShift), @(UIKeyModifierControl), @(UIKeyModifierShift | UIKeyModifierControl)]];
+    if (UserPreferences.shared.optionMapping == OptionMapEsc) {
+        [modSets addObjectsFromArray:@[@(UIKeyModifierAlternate), @(UIKeyModifierShift | UIKeyModifierAlternate),
+                                       @(UIKeyModifierControl | UIKeyModifierAlternate),
+                                       @(UIKeyModifierShift | UIKeyModifierControl | UIKeyModifierAlternate)]];
+    }
+    NSArray<NSString *> *cursorAndPageKeys = @[
+        UIKeyInputUpArrow, UIKeyInputDownArrow, UIKeyInputLeftArrow, UIKeyInputRightArrow,
+        UIKeyInputHome, UIKeyInputEnd, UIKeyInputPageUp, UIKeyInputPageDown];
+    for (NSString *key in cursorAndPageKeys)
+        for (NSNumber *set in modSets)
+            [self addKey:key withModifiers:set.unsignedIntegerValue];
+    NSArray<NSString *> *functionKeys = @[
+        UIKeyInputF1, UIKeyInputF2, UIKeyInputF3, UIKeyInputF4, UIKeyInputF5, UIKeyInputF6,
+        UIKeyInputF7, UIKeyInputF8, UIKeyInputF9, UIKeyInputF10, UIKeyInputF11, UIKeyInputF12];
+    for (NSString *key in functionKeys) {
+        [self addKey:key withModifiers:0];
+        for (NSNumber *set in modSets)
+            [self addKey:key withModifiers:set.unsignedIntegerValue];
+    }
+    [self addKey:@"\t" withModifiers:UIKeyModifierShift]; // backtab (CSI Z)
+    for (NSNumber *set in modSets)
+        [self addKey:@"\r" withModifiers:set.unsignedIntegerValue]; // modified Enter, encoded on request
     if (UserPreferences.shared.capsLockMapping != CapsLockMapNone) {
         if (@available(iOS 13, *)); else {
             [self addKeys:controlKeys withModifiers:UIKeyModifierAlphaShift];
@@ -1091,28 +1234,6 @@ static const char *metaKeys = "abcdefghijklmnopqrstuvwxyz0123456789-=[]\\;',./";
     dispatch_async(dispatch_get_main_queue(), ^{
         [self handleKeyCommand:sender];
     });
-}
-
-- (void)handleCapsLockWithCommand:(UIKeyCommand *)command {
-    CapsLockMapping target = UserPreferences.shared.capsLockMapping;
-    NSString *newInput = command.input ? command.input : @"";
-    UIKeyModifierFlags flags = command.modifierFlags;
-    flags ^= UIKeyModifierAlphaShift;
-    if(target == CapsLockMapEscape) {
-        newInput = UIKeyInputEscape;
-    } else if(target == CapsLockMapControl) {
-        if([newInput length] == 0) {
-            return;
-        }
-        flags |= UIKeyModifierControl;
-    } else {
-        return;
-    }
-
-    UIKeyCommand *newCommand = [UIKeyCommand keyCommandWithInput:newInput
-                                                   modifierFlags:flags
-                                                          action:@selector(keyCommandTriggered:)];
-    [self handleKeyCommand:newCommand];
 }
 
 - (void)pressesBegan:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {

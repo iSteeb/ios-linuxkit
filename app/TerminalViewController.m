@@ -433,8 +433,29 @@
 - (IBAction)pressTab:(id)sender {
     [self pressKey:@"\t"];
 }
+// Extra-keys bar tokens that name a key instead of text. They go through the
+// frontend's key encoder (modes honored) rather than being typed literally;
+// the Ctrl bar applies to them like it does to typed text.
+static NSDictionary<NSString *, NSString *> *TerminalNamedKeyTokens(void) {
+    static NSDictionary<NSString *, NSString *> *tokens;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        tokens = @{
+            @"F1": @"F1", @"F2": @"F2", @"F3": @"F3", @"F4": @"F4", @"F5": @"F5", @"F6": @"F6",
+            @"F7": @"F7", @"F8": @"F8", @"F9": @"F9", @"F10": @"F10", @"F11": @"F11", @"F12": @"F12",
+            @"Home": @"Home", @"End": @"End", @"PgUp": @"PageUp", @"PgDn": @"PageDown",
+            @"Ins": @"Insert", @"Del": @"Delete", @"Esc": @"Escape", @"Tab": @"Tab",
+        };
+    });
+    return tokens;
+}
+
 - (void)pressKey:(NSString *)key {
-    [self.termView insertText:key];
+    NSString *named = TerminalNamedKeyTokens()[key];
+    if (named != nil)
+        [self.termView sendKey:named modifiers:0];
+    else
+        [self.termView insertText:key];
 }
 
 - (IBAction)pressControl:(id)sender {

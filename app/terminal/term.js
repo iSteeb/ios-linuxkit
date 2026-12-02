@@ -198,6 +198,15 @@ function installBridgeExports() {
 
     window.exports.setUserGesture = () => {};
     window.exports.setAccessibilityEnabled = () => {};
+
+    // Tap routing (exports.tapAt) and bracketed paste (exports.paste) are
+    // implemented by the xterm.js frontend only (xterm-term-bridge.js);
+    // ghostty-web exposes no mouse or paste API here. Native keeps its own
+    // key encoding for this frontend (no keyEncoder capability is sent).
+    // Log instead of throwing a TypeError that native would swallow.
+    const unsupported = (name) => () => native.log(`terminal frontend: exports.${name} is not supported by the Ghostty renderer`);
+    window.exports.tapAt = unsupported('tapAt');
+    window.exports.paste = unsupported('paste');
 }
 
 function normalizeStyleUpdate(nextStyle) {

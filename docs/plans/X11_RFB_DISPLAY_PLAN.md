@@ -1,6 +1,7 @@
 # Plan — X11 Display via guest Xvnc + native RFB/Metal client (Option B)
 
-Status: PLANNED · Owner: agent + isteeb · Prereq: none
+Status: ON HOLD — 2026-12-02 user decision: the app stays on the native terminal input path (Option A in `INPUT_ARCHITECTURE_PLAN.md`); X11/VNC is not pursued. Kept for reference; do not schedule.
+Owner: agent + isteeb · Prereq: none
 Related: `docs/LIMITATIONS.md` (GUI gap), `docs/SECURITY.md`, `fs/sock.c` (host-passthrough sockets)
 
 ## 1. Goal

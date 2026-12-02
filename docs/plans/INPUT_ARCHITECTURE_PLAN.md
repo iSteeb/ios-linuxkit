@@ -1,7 +1,8 @@
-# Plan — Input architecture: per-surface native bridging (A) vs Linux-native translation layer (B)
+# Plan — Input architecture: native per-surface bridging (A) vs Linux-native translation layer (B)
 
-Status: DRAFT for decision · Owner: agent + isteeb · Prereq: none
-Related: `docs/plans/X11_RFB_DISPLAY_PLAN.md` (shares its transport layer), `docs/IOS_APPLICATION.md` §Terminal frontend, `docs/ARCHITECTURE.md`, `CONTINUITY.md`
+Status: DECIDED 2026-12-02 — **Option A only** (user decision; B and the X11/VNC track are not pursued). Touch-only interaction model. §4 is the active plan; §5–§6 are kept as the record of the rejected alternative.
+Owner: agent + isteeb · Prereq: none
+Related: `docs/plans/X11_RFB_DISPLAY_PLAN.md` (on hold), `docs/IOS_APPLICATION.md` §Terminal frontend, `docs/ARCHITECTURE.md`, `CONTINUITY.md`
 
 Legend — Today: ✓ works · ◐ partial / hand-rolled · ✗ missing · ? unverified.
 Pri: P0 breaks everyday TUIs · P1 expected by TUI users · P2 platform polish · P3 future.
@@ -10,12 +11,11 @@ Size: S <150 LOC + test · M 150–500 · L >500 or cross-layer. "Session" = one
 ## 0. TL;DR
 
 - The app was designed as a **native-touch terminal**: UIKit owns every input, xterm.js (in a WKWebView, `disableStdin: true`) only renders. That gives excellent touch UX (loupe, handles, output pill, pinch, extra-keys bar) but it means **every VT input/output protocol is re-implemented natively, one at a time**. The tmux wheel patch (commit `1e4c000b`) is the first of a *class*, not an exception.
-- §3 is the full inventory of that class: ~70 surfaces across keyboard, pointer, touch, clipboard/files, system events and outputs. About 25 are missing or partial today; **~17 of those are P0/P1**.
-- Two ways forward:
-  - **A — keep native, patch per surface.** Each patch is small (S–M) but the matrix is modes × devices × protocols; state must be mirrored from xterm.js into native (today by a byte scanner); every patch ships only via app rebuild + reinstall. Cost of A is dominated by the *long tail*, not by any single patch.
-  - **B — Linux-native translation layer.** iOS emits *semantic* events (HID key + modifiers + layout-correct chars, pointer ABS/REL + buttons + wheel, paste, focus, resize) and the **guest owns terminal semantics** (a VT state machine that encodes input correctly for the running app and reports structured props instead of the app scraping the byte stream). The same semantic layer feeds Xvnc/RFB (X11 plan), a libvterm daemon, and any future consumer.
-- **Recommendation (§7):** do A's structural clean-ups + the P0 patches now (they are cheap and needed under *any* option), and run **two time-boxed B spikes in parallel** — B2-lite (guest input encoder driven by a libvterm tee of the pty stream; app keeps rendering with xterm.js) and the X11 plan's Phase 0 (Xvnc gate). Decide B1 vs B2 on data. The translation layer (§5.2) is the same code for both.
-- Direct answer to "OSC 52 works — anything else?": yes, §3.7–3.8. Highest value for the least work: **bell + OSC 9 notifications**, **OSC 0/2 title**, **dark-mode sync (OSC 10/11/12 + colorscheme query)**, **tappable OSC 8 links**, **OSC 133 prompt marks**, and the three *mode flags* that drive input routing (alt-screen, mouse tracking, bracketed paste) — see §3.7.
+- §3 is the full inventory of that class: ~70 surfaces across keyboard, pointer, touch, clipboard/files, system events and outputs.
+- **Decision (2026-12-02):** stay native and patch per surface (Option A). This is a **touch application**: no mouse, trackpad or hover support (§3.4 is out of scope). Gesture model is fixed: tap = tap (a click when the guest has mouse reporting on), double tap = show/hide keyboard, hold = paste, hold-drag = select and copy (unchanged), drag = scroll. Outputs to bridge: bracketed paste (required), tappable OSC 8/URL links, the mode flags that drive input routing (alt-screen, mouse tracking, bracketed paste, application cursor keys, focus). Explicitly not wanted: bell/OSC 9 notifications, title bar (no tabs), dark-mode sync, OSC 133 prompt marks (no spare gesture; low value here).
+- **Shipped in 2.7.0 (§4.2 rows 1–3, 6, 9 and the A.0 clean-ups):** xterm.js `term.modes` is the single source of truth (byte scanner removed), wheel/alternate-scroll routing, tap → link/click, bracketed paste, focus events, a mode-aware key encoder (modified arrows, Home/End/PgUp/PgDn, F1–F12, backtab, Ctrl+Shift fix, modifyOtherKeys when the program asks), extra-keys tokens for those keys. Host tests: `tests/host/xterm-input.test.ts`, `tests/host/xterm-wheel.test.ts`.
+- The rest of §4.2 (keyboard shortcuts for copy/paste/find, drag & drop, background keep-alive, IME overlay, graphics) is optional follow-up, prioritized as listed.
+- §5–§6 (Linux-native translation layer, Xvnc thin client, guest VT daemon) were scoped and compared; the user chose not to pursue them. Kept for the record; do not schedule.
 
 ## 1. Problem statement
 
@@ -187,6 +187,8 @@ Each row: what it is · status today · under A (native patch, size) · under B 
 
 ### 4.2 A.1 — patch list, prioritized (after A.0)
 
+Decision 2026-12-02 applies: rows 4 and 8 (trackpad/pointer) are **out of scope** (touch application); rows 10, 11, 12, 17 (bell/notifications, title, dark-mode sync, OSC 133 marks) are **not wanted**. Rows 1, 2, 3, 6, 7, 9, 13 shipped in 2.7.0 (7 as modifyOtherKeys level tracking).
+
 | # | Patch | Pri | Size | Notes |
 |---|---|---|---|---|
 | 1 | Bracketed paste (PASTE key, popup, Cmd+V) | P0 | S | wrap when `bracketedPasteMode` |
@@ -302,15 +304,15 @@ ish-inputd ◄── KEY/TEXT/PASTE/PTR/WHEEL/FOCUS ── app InputTransport (n
 | Testability | host tests on pure helpers | X11 plan's RFB tests | C unit tests on daemon + bun tests on transport | + renderer golden tests |
 | visionOS / external display story | per-surface again | reuses `DisplaySession` | n/a (terminal-only) | n/a |
 
-## 7. Recommendation and roadmap
+## 7. Decision and roadmap
 
-1. **A.0 clean-ups (1.5–2 sessions)** — `term.modes` as the source of truth, `InputEncoder`, `PointerRouter`, `PROPS` bus. These are prerequisites for cheap A patches *and* become the app side of B2-lite (the encoder moves to the guest later; the router/props stay).
-2. **A P0 patches (3–4 sessions)** — §4.2 rows 1–4, 6, 10–12 (bracketed paste, click/drag, alt-scroll, trackpad scroll, hardware keys, bell/notifications, title, dark mode). They are needed under every option and make tmux/less/htop usable this week.
-3. **Two B spikes, time-boxed, in parallel (2 sessions each, decide on data):**
-   - B2-lite spike: `ish-inputd` prototype + `InputTransport`, measure the §5.3 gate, demo tmux `mouse on` tap/drag/scroll and ble.sh paste with *zero* native protocol code.
-   - X11 Phase 0 (already planned): Xvnc + xterm fullscreen tmux on iPoke, fps/latency/RAM.
-4. **Decision rule:** if the B2-lite gate passes → make the daemon the long-term input path (feature flag per terminal; retire the scanner; add CSI u/kitty as daemon features when pi/nvim need them); keep B1 for GUI apps (`ssh -X`), evaluate B2-full only if WKWebView memory or scrollback becomes the bottleneck. If the gate fails → stay on A with the `InputEncoder` in-app, and re-evaluate B1 by its Phase 0 result.
-5. **Do not** do B3 (hybrid auto-switching between native and guest semantics inside one session): focus/keyboard continuity and state handoff between two encoders is a trap.
+**Decided 2026-12-02: Option A only.** No mouse/trackpad/hover support (touch application); no X11/VNC track (the X11 plan is on hold).
+
+1. **A.0 clean-ups** — done in 2.7.0: `term.modes` as the source of truth (byte scanner removed), key encoder in the frontend (`encodeKey`, host-tested), scroll routing (`scrollRouting`), props bus (`propUpdate` carries mouseTracking/altScreen/bracketedPaste/sendFocus/modifyOtherKeys).
+2. **A P0 patches** — done in 2.7.0: bracketed paste, tap → click in mouse mode, alternate scroll, hardware keys (modified arrows, Home/End/PgUp/PgDn, F1–F12, backtab, Ctrl+Shift order fix, modifyOtherKeys when requested), focus events, tappable links.
+3. **Remaining rows of §4.2, optional, in order of value:** keyboard shortcuts for copy/paste/find (14), drag & drop + share + `UIPasteControl` (15), background keep-alive (16, policy decision), IME composing overlay (18), key repeat / haptic polish (3.1), graphics (20). Trackpad/pointer rows (§3.4) are **out of scope** by decision.
+4. **Device validation** for 2.7.0 (needs the Mac build + iPoke): the fullscreen TUI corpus of §8 — tmux (`mouse on`: tap selects pane, drag scrolls, less/man/htop scroll), vim (paste without re-indent), ble.sh (multi-line paste as one unit, Shift/Ctrl+arrows, F-keys), pi (Ctrl+Shift combos).
+5. **Rejected:** B1 (Xvnc thin client), B2 (guest encoder/VT daemon), B3 (hybrid auto-switching). §5–§6 remain as the record.
 
 ## 8. Test strategy
 
@@ -319,10 +321,12 @@ ish-inputd ◄── KEY/TEXT/PASTE/PTR/WHEEL/FOCUS ── app InputTransport (n
 - **Device:** scripted checks over ssh (`ssh ish`), `devicectl launch --console` for logs (remember: the console watcher owns the app's lifetime), screenshot + `describe_image` for rendering.
 - **Regression guard:** every patch in §4.2 names its corpus program and the gesture/key it must fix.
 
-## 9. Decisions needed from the user
+## 9. Decisions (answered 2026-12-02)
 
-1. Tap in mouse mode = guest click (recommended) vs keep "tap only dismisses"; and long-press in mouse mode = right click vs keep paste popup.
-2. Background keep-alive policy: `beginBackgroundTask` only (≈30 s), or optional silent-audio keep-alive like other terminal apps.
-3. OSC 52 query: answer with pasteboard contents while foregrounded, or always refuse (privacy).
-4. Appetite for B1 (X11) as the *primary* terminal vs only for GUI apps — decides whether Phase 0 of the X11 plan is scheduled now.
-5. Approve the two B2-lite spike sessions and the HID→keysym/VTermKey table living in `app/Display/RFBKeyEvent` (shared with the X11 plan).
+1. Tap in mouse mode = guest click (done); a tap with a live selection dismisses the selection first. Long-press keeps its paste/selection meaning.
+2. Background keep-alive: not decided; optional follow-up (§4.2 row 16).
+3. OSC 52 query: unchanged (refused; the bridge only handles set).
+4. X11 is not pursued; `X11_RFB_DISPLAY_PLAN.md` is on hold.
+5. B2-lite spikes: not run — Option A only.
+6. OSC 133 prompt marks: not pursued — no spare gesture and little value in this app's use case.
+7. Out of scope by decision: mouse, trackpad, hover, pointer shapes (touch application).

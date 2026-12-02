@@ -9,97 +9,202 @@
  * the xterm.js renderer instead of Ghostty WebGL/Canvas2D.
  */
 
-// ── Pure helpers: mouse-mode tracking + wheel synthesis (testable) ────────
-// The app owns every touch: native pan scrolls the normal-buffer scrollback.
-// Full-screen guest programs (tmux, vim) switch to the alternate screen — no
-// scrollback exists — and enable mouse reporting (DECSET 1000/1002/1003,
-// usually with SGR 1006). Terminals deliver finger/trackpad pans to those
-// programs as mouse wheel events; this bridge does the same by synthesizing
-// SGR wheel sequences into the input stream, so tmux's `mouse on` (copy-mode
-// scrolling) and vim's mouse scrolling work from touch.
+// ── Pure helpers (testable under bun, no DOM/xterm needed) ────────────────
+// The app owns every touch: native pan scrolls the normal-buffer scrollback,
+// native text input feeds the pty. But the *bytes* a key press, a tap or a
+// pan must produce depend on terminal modes the guest program controls
+// (application cursor keys, mouse reporting, alternate screen, bracketed
+// paste, focus reporting, modifyOtherKeys). xterm.js parses the pty output
+// and therefore owns that state: the bridge reads `term.modes` after every
+// parsed write and (1) mirrors the flags to native, (2) encodes input with
+// them. No byte scanning of the output stream — one source of truth.
 
-/** Creates a DECSET mouse-mode tracker fed from the pty output stream. */
-function createMouseModeTracker(onChange) {
-    let tracking = false; // DECSET 1000/1002/1003 (any mouse tracking)
-    let sgr = false;      // DECSET 1006 (SGR encoding — required for wheel)
-    let carry = [];       // bytes of a possibly-split ESC [ ? ... h/l tail
-
-    function report() {
-        onChange(tracking, sgr);
-    }
-
-    function feedByteState(b, params, final) {
-        let affects = false;
-        for (const p of params) {
-            const v = parseInt(p, 10);
-            if (v === 1000 || v === 1002 || v === 1003) {
-                tracking = (final === 0x68); // 'h'
-                affects = true;
-            } else if (v === 1006) {
-                sgr = (final === 0x68);
-                affects = true;
-            }
-        }
-        if (affects)
-            report();
-    }
-
-    function scan(chunk) {
-        const bytes = carry.concat(Array.from(chunk));
-        carry = [];
-        let i = 0;
-        while (i < bytes.length) {
-            if (bytes[i] !== 0x1b) {
-                i++;
-                continue;
-            }
-            // Prefix incomplete at chunk end (split between ESC and '[' etc.):
-            // keep the tail so the next chunk completes it.
-            if (i + 2 >= bytes.length) {
-                carry = bytes.slice(i).slice(0, 32);
-                return;
-            }
-            if (bytes[i + 1] !== 0x5b /* [ */ || bytes[i + 2] !== 0x3f /* ? */) {
-                i++;
-                continue;
-            }
-            let j = i + 3;
-            const paramsStart = j;
-            while (j < bytes.length && ((bytes[j] >= 0x30 && bytes[j] <= 0x39) || bytes[j] === 0x3b))
-                j++;
-            if (j >= bytes.length) {
-                // Escape split across write() chunks: keep the tail for the next one.
-                carry = bytes.slice(i).slice(0, 32);
-                return;
-            }
-            const final = bytes[j];
-            if (final === 0x68 /* h */ || final === 0x6c /* l */) {
-                const params = String.fromCharCode(...bytes.slice(paramsStart, j)).split(';');
-                if (params.some((p) => ['1000', '1002', '1003', '1006'].includes(p)))
-                    feedByteState(0, params, final);
-            }
-            i = j + 1;
-        }
-    }
-
+/** Mirrors the xterm.js state that input encoding and routing depend on. */
+function modesToProps(modes, bufferType, modifyOtherKeys) {
     return {
-        scan,
-        get tracking() { return tracking; },
-        get sgr() { return sgr; },
-        get pending() { return carry.length > 0; },
+        applicationCursor: !!(modes && modes.applicationCursorKeysMode),
+        mouseTracking: (modes && modes.mouseTrackingMode) || 'none', // none|x10|vt200|drag|any
+        altScreen: bufferType === 'alternate',
+        bracketedPaste: !!(modes && modes.bracketedPasteMode),
+        sendFocus: !!(modes && modes.sendFocusMode),
+        modifyOtherKeys: modifyOtherKeys | 0,
     };
 }
 
-/** SGR-encoded wheel event (button 64 = up, 65 = down; 1-based cell coords). */
-function synthesizeWheelSequence(button, count, col, row) {
-    let seq = '';
-    for (let i = 0; i < count; i++)
-        seq += `\x1b[<${button};${col + 1};${row + 1}M`;
-    return seq;
+/**
+ * Where a finger pan goes. Mouse reporting (tmux `mouse on`, vim mouse=a,
+ * htop, less with mouse) takes wheel events; the alternate screen without
+ * mouse reporting (less, man, vim without mouse, htop) has no scrollback to
+ * pan, so terminals send cursor keys instead ("alternate scroll"). Otherwise
+ * the native scrollview owns the pan (scrollback).
+ */
+function scrollRouting(props) {
+    if (props.mouseTracking && props.mouseTracking !== 'none')
+        return 'mouse';
+    if (props.altScreen)
+        return 'alt-scroll';
+    return 'native';
+}
+
+const MOD_SHIFT = 1, MOD_ALT = 2, MOD_CTRL = 4, MOD_META = 8;
+
+/** CSI modifier parameter: 1 = none, +1 shift, +2 alt, +4 ctrl, +8 meta. */
+function modifierParam(mods) {
+    return 1 + (mods.shift ? 1 : 0) + (mods.alt ? 2 : 0) + (mods.ctrl ? 4 : 0) + (mods.meta ? 8 : 0);
+}
+
+/** Legacy C0 byte for Ctrl + printable, as xterm sends it. Null if undefined. */
+function legacyControlByte(ch) {
+    if (ch === ' ' || ch === '2' || ch === '@')
+        return '\x00';
+    if (ch === '[' || ch === '3')
+        return '\x1b';
+    if (ch === '\\' || ch === '4')
+        return '\x1c';
+    if (ch === ']' || ch === '5')
+        return '\x1d';
+    if (ch === '^' || ch === '6')
+        return '\x1e';
+    if (ch === '-' || ch === '_' || ch === '7')
+        return '\x1f';
+    if (ch === '?' || ch === '/' || ch === '8')
+        return '\x7f';
+    const code = ch.toUpperCase().charCodeAt(0);
+    if (code >= 0x41 && code <= 0x5a)
+        return String.fromCharCode(code ^ 0x40);
+    return null;
+}
+
+// Cursor keys: unmodified = CSI (SS3 in application-cursor mode), modified = CSI 1;m<final>.
+const CURSOR_KEYS = {Up: 'A', Down: 'B', Right: 'C', Left: 'D', Home: 'H', End: 'F'};
+// Tilde keys: CSI n~ unmodified, CSI n;m~ modified.
+const TILDE_KEYS = {PageUp: 5, PageDown: 6, Insert: 2, Delete: 3,
+    F5: 15, F6: 17, F7: 18, F8: 19, F9: 20, F10: 21, F11: 23, F12: 24};
+// F1–F4: SS3 unmodified (xterm), CSI 1;m<final> modified.
+const SS3_KEYS = {F1: 'P', F2: 'Q', F3: 'R', F4: 'S'};
+const NAMED_KEYS = ['Up', 'Down', 'Right', 'Left', 'Home', 'End', 'PageUp', 'PageDown', 'Insert', 'Delete',
+    'F1', 'F2', 'F3', 'F4', 'F5', 'F6', 'F7', 'F8', 'F9', 'F10', 'F11', 'F12',
+    'Tab', 'Enter', 'Backspace', 'Escape', 'Space'];
+
+/**
+ * Encodes one key press as the bytes a terminal sends. `spec` = {key, shift,
+ * ctrl, alt, meta}; `key` is a single character or one of NAMED_KEYS. `props`
+ * is the mode state from modesToProps. Returns '' when nothing should be sent.
+ *
+ * Legacy encodings are used wherever they are universal (C0 for Ctrl+letter,
+ * ESC prefix for Alt, CSI 1;m for modified cursor keys). Only combinations
+ * without a legacy form (Ctrl+Shift+letter, modified Enter/Tab/Space/
+ * Backspace) use the xterm modifyOtherKeys form, and only when the program
+ * requested it with CSI > 4;n m.
+ */
+function encodeKey(spec, props) {
+    const key = String(spec.key ?? '');
+    const mods = {shift: !!spec.shift, ctrl: !!spec.ctrl, alt: !!spec.alt, meta: !!spec.meta};
+    const m = modifierParam(mods);
+    const modified = m > 1;
+    const mok = (props && props.modifyOtherKeys) | 0;
+    const appCursor = !!(props && props.applicationCursor);
+    const csi27 = (code) => `\x1b[27;${m};${code}~`;
+
+    if (CURSOR_KEYS[key]) {
+        const final = CURSOR_KEYS[key];
+        if (modified)
+            return `\x1b[1;${m}${final}`;
+        return (appCursor ? '\x1bO' : '\x1b[') + final;
+    }
+    if (TILDE_KEYS[key])
+        return `\x1b[${TILDE_KEYS[key]}${modified ? `;${m}` : ''}~`;
+    if (SS3_KEYS[key]) {
+        const final = SS3_KEYS[key];
+        return modified ? `\x1b[1;${m}${final}` : `\x1bO${final}`;
+    }
+    if (key === 'Escape')
+        return '\x1b';
+    if (key === 'Tab') {
+        if (mods.shift)
+            return '\x1b[Z';
+        return modified && mok >= 2 ? csi27(9) : '\t';
+    }
+    if (key === 'Enter')
+        return modified && mok >= 2 ? csi27(13) : '\r';
+    if (key === 'Backspace')
+        return modified && mok >= 2 ? csi27(127) : '\x7f';
+    if (key === 'Space') {
+        if (mods.ctrl && !mods.alt && !mods.shift)
+            return '\x00';
+        return modified && mok >= 2 ? csi27(32) : ' ';
+    }
+    if (key.length !== 1)
+        return '';
+    const upper = key.toUpperCase();
+    if (mods.ctrl && (mods.shift || mods.alt)) {
+        if (mok >= 2)
+            return csi27(upper.charCodeAt(0));
+        const c0 = legacyControlByte(key);
+        return c0 ? (mods.alt ? '\x1b' : '') + c0 : '';
+    }
+    if (mods.ctrl) {
+        const c0 = legacyControlByte(key);
+        return c0 || '';
+    }
+    if (mods.alt)
+        return '\x1b' + (mods.shift ? upper : key);
+    if (mods.shift)
+        return upper;
+    return key;
+}
+
+/** Extra-keys bar tokens (used as button labels) that name keys instead of text. */
+const EXTRA_KEY_TOKENS = {
+    F1: 'F1', F2: 'F2', F3: 'F3', F4: 'F4', F5: 'F5', F6: 'F6', F7: 'F7', F8: 'F8',
+    F9: 'F9', F10: 'F10', F11: 'F11', F12: 'F12',
+    Home: 'Home', End: 'End', PgUp: 'PageUp', PgDn: 'PageDown', Ins: 'Insert', Del: 'Delete',
+    Esc: 'Escape', Tab: 'Tab',
+};
+
+/**
+ * Finds the link a cell belongs to the way xterm.js hover does: ask every
+ * registered link provider for the row, then inclusive-test the linearized
+ * cell index against each link range. `row` is viewport-relative, `ydisp`
+ * the buffer's scroll offset. Calls `done(link | null)` once all replied.
+ */
+function linkAtPosition(providers, cols, ydisp, col, row, done) {
+    const target = row + ydisp;
+    const position = target * cols + col;
+    let pending = providers.length;
+    let found = null;
+    if (pending === 0) {
+        done(null);
+        return;
+    }
+    for (const provider of providers) {
+        provider.provideLinks(target, (links) => {
+            for (const link of links || []) {
+                const range = link.range;
+                const start = range.start.y * cols + range.start.x;
+                const end = range.end.y * cols + range.end.x;
+                if (start <= position && position <= end)
+                    found = link;
+            }
+            if (--pending === 0)
+                done(found);
+        });
+    }
+}
+
+/** True for URLs the app may open from a tap (http/https only). */
+function isOpenableUrl(text) {
+    try {
+        const url = new URL(text);
+        return url.protocol === 'http:' || url.protocol === 'https:';
+    } catch {
+        return false;
+    }
 }
 
 if (typeof module !== 'undefined' && module.exports)
-    module.exports = { createMouseModeTracker, synthesizeWheelSequence };
+    module.exports = {modesToProps, scrollRouting, modifierParam, legacyControlByte, encodeKey, NAMED_KEYS,
+        EXTRA_KEY_TOKENS, linkAtPosition, isOpenableUrl};
 
 const __bootXtermBridge = async () => {
     'use strict';
@@ -112,6 +217,9 @@ const __bootXtermBridge = async () => {
         scrollToBottom() {},
         newScrollTop() {},
         nativeWheel() {},
+        tapAt() {},
+        paste() {},
+        nativeKey() {},
         updateStyle() {},
         getCharacterSize: () => [0, 0],
         clearScrollback() {},
@@ -226,8 +334,11 @@ const __bootXtermBridge = async () => {
 
     term.onData((data) => {
         native.sendInput(data);
-        syncApplicationCursor();
     });
+    // After every parsed write, mirror the modes the guest program changed
+    // (DECSET-driven) to native and into the input encoder: one source of
+    // truth (xterm.js), no scanning of the output stream.
+    term.onWriteParsed(syncModes);
     term.onResize(() => {
         native.resize();
         scheduleScrollSync();
@@ -236,9 +347,24 @@ const __bootXtermBridge = async () => {
         scheduleScrollSync();
         reportSelectionGeometry();
     });
-    term.onCursorMove(syncApplicationCursor);
     term.onSelectionChange(() => {
         reportSelectionGeometry();
+    });
+    // xterm.js does not track xterm's modifyOtherKeys (CSI > 4;n m): remember
+    // the level the program asked for so the key encoder can use it. RIS and
+    // DECSTR reset it, as in xterm.
+    term.parser.registerCsiHandler({prefix: '>', final: 'm'}, (params) => {
+        if (Array.isArray(params) && Number(params[0]) === 4)
+            modifyOtherKeys = Math.max(0, Number(params[1]) || 0);
+        return false;
+    });
+    term.parser.registerEscHandler({final: 'c'}, () => {
+        modifyOtherKeys = 0;
+        return false;
+    });
+    term.parser.registerCsiHandler({prefix: '!', final: 'p'}, () => {
+        modifyOtherKeys = 0;
+        return false;
     });
 
     // OSC 52: programs (local or over SSH, e.g. vim/tmux) yank to the clipboard
@@ -276,7 +402,6 @@ const __bootXtermBridge = async () => {
     disableWebTextInput();
     installFocusBridge();
     fitAddon.fit();
-    syncApplicationCursor();
     scheduleScrollSync();
 
     // ── Resize handling ──────────────────────────────────────────────────────
@@ -324,30 +449,47 @@ const __bootXtermBridge = async () => {
         return bytes;
     }
 
-    // ── Mouse-mode tracking: route native pan to guest wheel events ──────
-    // tmux/vim enable mouse reporting when they want wheel input; while it
-    // is active (with SGR), native switches from scrollview panning to a
-    // wheel-synthesizing pan recognizer (see TerminalView.m setWheelMode).
-    let mouseWheelMode = false;
-    const mouseTracker = createMouseModeTracker((tracking, sgr) => {
-        const enabled = tracking && sgr;
-        if (enabled !== mouseWheelMode) {
-            mouseWheelMode = enabled;
-            native.setWheelMode(enabled);
-        }
-    });
+    // ── Mode flags (xterm.js is the source of truth) ─────────────────────
+    // syncModes() runs after every parsed write: it mirrors the state that
+    // input routing/encoding depends on to native (propUpdate, plus
+    // setWheelMode = "finger pans must reach the guest") and keeps modeProps
+    // for the key encoder, alternate scroll, paste wrapping and focus events.
+    let modifyOtherKeys = 0;
+    let modeProps = modesToProps(null, 'normal', 0);
+    let panFeedsGuest = false;
+    const ALT_SCROLL_LINES = 3;
     let wheelRemainder = 0;
+
+    function syncModes() {
+        modeProps = modesToProps(term.modes, term.buffer.active.type, modifyOtherKeys);
+        for (const name of Object.keys(modeProps))
+            syncProp(name, modeProps[name]);
+        // Native pan must become guest input while a program owns scrolling
+        // (mouse reporting, or the alternate screen without scrollback).
+        const feedsGuest = scrollRouting(modeProps) !== 'native';
+        if (feedsGuest !== panFeedsGuest) {
+            panFeedsGuest = feedsGuest;
+            native.setWheelMode(feedsGuest);
+        }
+    }
+
+    // One encoded mouse event through xterm.js's own mouse encoder: it picks
+    // X10 / UTF-8 / SGR / SGR-pixels from the DECSETs the program enabled.
+    // action: 0 = up/release, 1 = down/press, 32 = move; button 4 = wheel
+    // (action 0 up, 1 down), as xterm.js maps DOM events internally.
+    function sendMouseEvent(col, row, button, action) {
+        const service = term._core?.coreMouseService;
+        if (!service) {
+            native.log('xterm coreMouseService unavailable; mouse event dropped');
+            return false;
+        }
+        return service.triggerMouseEvent({col, row, button, action, ctrl: false, alt: false, shift: false});
+    }
 
     window.exports = {
         write(data) {
             const bytes = typeof data === 'string' ? latin1StringToBytes(data) : new Uint8Array(data);
-            // Scan also when a sequence split across chunks is pending in the
-            // tracker's carry: the continuation chunk itself may hold no ESC.
-            if (bytes.includes(0x1b) || mouseTracker.pending)
-                mouseTracker.scan(bytes);
             term.write(bytes, scheduleScrollSync);
-            if (bytes.includes(0x1b))
-                syncApplicationCursor();
             maybeReportNewOutput();
         },
         getSize() {
@@ -433,11 +575,18 @@ const __bootXtermBridge = async () => {
             term.scrollToLine(line);
             scheduleScrollSync();
         },
-        // Native pan while a guest program owns the screen (tmux mouse on,
-        // vim mouse=a): convert the pan into mouse wheel events. Fingers up
-        // (negative dy) = wheel up = scroll back through history.
+        // Native pan while a guest program owns scrolling. Mouse reporting
+        // (tmux `mouse on`, vim mouse=a, htop, less with mouse) gets wheel
+        // events through xterm.js's own mouse encoder (X10/UTF-8/SGR/SGR-
+        // pixels, whichever the program enabled). The alternate screen without
+        // mouse reporting (less, man, htop, vim without mouse) has no
+        // scrollback, so pans become cursor keys — "alternate scroll", three
+        // lines per tick. Fingers up (negative dy) = scroll back.
         nativeWheel(deltaY, x, y) {
-            if (!mouseWheelMode || !Number.isFinite(deltaY) || deltaY === 0)
+            if (!Number.isFinite(deltaY) || deltaY === 0)
+                return;
+            const routing = scrollRouting(modeProps);
+            if (routing === 'native')
                 return;
             const cell = getCellSize();
             if (!cell.width || !cell.height)
@@ -454,14 +603,69 @@ const __bootXtermBridge = async () => {
                 wheelRemainder = tickPx;
             else if (wheelRemainder < -tickPx)
                 wheelRemainder = -tickPx;
-            const button = ticks < 0 ? 64 : 65;
-            ticks = Math.abs(ticks);
             // Cell under the touch point — multi-pane tmux layouts route the
-            // wheel to the pane the finger is over (SGR coords are 1-based).
-            const rect = terminalElement.getBoundingClientRect();
-            const col = Math.max(0, Math.min(term.cols - 1, Math.floor((x - rect.left) / cell.width)));
-            const row = Math.max(0, Math.min(term.rows - 1, Math.floor((y - rect.top) / cell.height)));
-            native.sendInput(synthesizeWheelSequence(button, ticks, col, row));
+            // wheel to the pane the finger is over.
+            const cellAtPoint = cellAt(x, y);
+            if (!cellAtPoint)
+                return;
+            const {col, row} = cellAtPoint;
+            const up = ticks < 0;
+            const count = Math.abs(ticks);
+            if (routing === 'mouse') {
+                for (let i = 0; i < count; i++)
+                    sendMouseEvent(col, row, 4, up ? 0 : 1);
+            } else {
+                const seq = encodeKey({key: up ? 'Up' : 'Down'}, modeProps);
+                native.sendInput(seq.repeat(count * ALT_SCROLL_LINES));
+            }
+        },
+        // Single tap (native defers it until double-tap is ruled out).
+        // 1. A link under the finger (OSC 8 hyperlink or URL text) opens in
+        //    the browser — same hit test xterm.js uses for hover underlines.
+        // 2. With mouse reporting on (tmux `mouse on`, htop, vim mouse=a), the
+        //    tap is a left click where the finger landed.
+        // 3. Otherwise a deliberate tap just clears a live selection.
+        tapAt(x, y) {
+            const cell = cellAt(x, y);
+            if (!cell)
+                return;
+            const {col, row} = cell;
+            const providers = term._linkProviderService?.linkProviders || [];
+            linkAtPosition(providers, term.cols, term.buffer.active.baseY, col, row, (link) => {
+                const url = link && typeof link.text === 'string' ? link.text : '';
+                if (isOpenableUrl(url)) {
+                    native.openLink(url);
+                    return;
+                }
+                if (modeProps.mouseTracking !== 'none') {
+                    sendMouseEvent(col, row, 0, 1);
+                    sendMouseEvent(col, row, 0, 0);
+                    return;
+                }
+                window.exports.clearSelection();
+            });
+        },
+        // Paste through xterm.js so DECSET 2004 (bracketed paste) wraps the
+        // text and newlines are normalized, exactly like a desktop paste.
+        // Without the wrap, shells and editors treat pasted lines as typed
+        // keystrokes (bash runs them one by one; vim re-indents each line).
+        paste(text) {
+            if (typeof text !== 'string' || text.length === 0)
+                return;
+            term.paste(text);
+        },
+        // Hardware/software key with modifiers: `bits` = 1 shift, 2 alt,
+        // 4 ctrl, 8 meta. Encoded against the current terminal modes.
+        nativeKey(key, bits) {
+            const data = encodeKey({
+                key,
+                shift: !!(bits & MOD_SHIFT),
+                alt: !!(bits & MOD_ALT),
+                ctrl: !!(bits & MOD_CTRL),
+                meta: !!(bits & MOD_META),
+            }, modeProps);
+            if (data)
+                native.sendInput(data);
         },
         async updateStyle(newStyle) {
             styleState = {...styleState, ...normalizeStyleUpdate(newStyle)};
@@ -504,6 +708,12 @@ const __bootXtermBridge = async () => {
     fitTerminal();
     native.load();
     native.syncFocus();
+    // Capability flag: native sends keys through exports.nativeKey only when
+    // the loaded frontend encodes them (the Ghostty frontend does not).
+    syncProp('keyEncoder', true);
+    // Initial mirror of the (default) modes; every later change arrives via
+    // onWriteParsed. Must run after the mode declarations above.
+    syncModes();
 
     function disableWebTextInput() {
         if (!term.textarea)
@@ -707,6 +917,11 @@ const __bootXtermBridge = async () => {
             return;
         }
         xtermAppActive = active;
+        // Focus reporting (DECSET 1004): vim, tmux and friends track whether
+        // the user is still looking at them (autosave, status). Tell them when
+        // the app or terminal gains/loses focus — only if they asked for it.
+        if (modeProps.sendFocus)
+            native.sendInput(active ? '\x1b[I' : '\x1b[O');
 
         const core = term._core;
         try {
@@ -764,10 +979,6 @@ const __bootXtermBridge = async () => {
         lastNativeScrollTop = scrollTop;
     }
 
-    function syncApplicationCursor() {
-        syncProp('applicationCursor', !!term.modes?.applicationCursorKeysMode);
-    }
-
     function syncProp(name, value) {
         if (oldProps[name] !== value)
             native.propUpdate(name, value);
@@ -779,6 +990,19 @@ const __bootXtermBridge = async () => {
         return {
             width: dims?.css?.cell?.width || 0,
             height: dims?.css?.cell?.height || 0,
+        };
+    }
+
+    // Viewport cell under a point in webView coordinates (clamped to the
+    // grid); null before the renderer has measured a cell.
+    function cellAt(x, y) {
+        const cell = getCellSize();
+        if (!cell.width || !cell.height)
+            return null;
+        const rect = terminalElement.getBoundingClientRect();
+        return {
+            col: Math.max(0, Math.min(term.cols - 1, Math.floor((x - rect.left) / cell.width))),
+            row: Math.max(0, Math.min(term.rows - 1, Math.floor((y - rect.top) / cell.height))),
         };
     }
 
