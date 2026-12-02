@@ -112,6 +112,14 @@ test-aot-generator:
 test-console-resize: build-arm64-linux
 	ISH_BIN="$(abspath $(RELEASE_BUILD_DIR))/ish" python3 tests/host/console-resize-sigwinch.py
 
+# CLI: group signals (kill -pgid, tty SIGWINCH/SIGINT) must reach every member of a
+# process group, including tasks that left and rejoined it with setpgid.
+.PHONY: test-process-groups
+test-process-groups: build-arm64-linux
+	$(CC) -O1 -o "$(RELEASE_BUILD_DIR)/process-group-signals" tests/host/process-group-signals.c
+	ISH_BIN="$(abspath $(RELEASE_BUILD_DIR))/ish" FIXTURE_BIN="$(abspath $(RELEASE_BUILD_DIR))/process-group-signals" \
+	    python3 tests/host/process-group-signals.py
+
 .PHONY: test-aot-kit test-xcode-gadget-guard test-darwin-feature-macros
 test-darwin-feature-macros:
 	bun test --timeout 60000 tests/host/darwin-feature-macros.test.ts
