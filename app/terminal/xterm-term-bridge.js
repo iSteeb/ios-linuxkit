@@ -644,11 +644,15 @@ const __bootXtermBridge = async () => {
         },
         // Native pan while a guest program owns scrolling. Mouse reporting
         // (tmux `mouse on`, vim mouse=a, htop, less with mouse) gets wheel
-        // events through xterm.js's own mouse encoder (X10/UTF-8/SGR/SGR-
-        // pixels, whichever the program enabled). The alternate screen without
-        // mouse reporting (less, man, htop, vim without mouse) has no
-        // scrollback, so pans become cursor keys — "alternate scroll", three
-        // lines per tick. Fingers up (negative dy) = scroll back.
+        // events in the program's encoding (X10/UTF-8/SGR/SGR-pixels,
+        // whichever it enabled). The alternate screen without mouse reporting
+        // (less, man, htop, vim without mouse) has no scrollback, so pans
+        // become cursor keys — "alternate scroll", three lines per tick.
+        // Direction is natural touch scrolling, like the native scrollview:
+        // the content follows the finger. UIKit's dy is positive when the
+        // finger moves DOWN, so a swipe UP (negative dy) reveals what is
+        // below = scroll DOWN; a swipe DOWN scrolls back. (A mouse wheel is
+        // the other way around; this is a touch app.)
         nativeWheel(deltaY, x, y) {
             if (!Number.isFinite(deltaY) || deltaY === 0)
                 return;
@@ -676,13 +680,14 @@ const __bootXtermBridge = async () => {
             if (!here)
                 return;
             const {col, row} = here;
-            const button = ticks < 0 ? 'wheelUp' : 'wheelDown';
+            const scrollDown = deltaY < 0; // swipe up = scroll down (natural)
+            const button = scrollDown ? 'wheelDown' : 'wheelUp';
             const count = Math.abs(ticks);
             if (routing === 'mouse') {
                 for (let i = 0; i < count; i++)
                     sendMouseEvent(button, 'press', col, row, x, y);
             } else {
-                const seq = encodeKey({key: ticks < 0 ? 'Up' : 'Down'}, modeProps);
+                const seq = encodeKey({key: scrollDown ? 'Down' : 'Up'}, modeProps);
                 native.sendInput(seq.repeat(count * ALT_SCROLL_LINES));
             }
         },

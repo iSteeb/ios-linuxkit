@@ -65,17 +65,19 @@ test('nativeWheel in mouse mode goes through xterm\'s mouse encoder under the to
     mouseOn(h, 'DRAG');
     h.messages.length = 0;
 
-    // Finger up (negative dy) = wheel up = SGR button 64. Cell 6x10, tick = 20px.
-    // (100, 200) -> col 16, row 20 -> SGR coords 17;21.
+    // Natural touch direction: swipe UP (negative dy) scrolls DOWN = wheel
+    // down (SGR 65). Cell 6x10, tick = 20px. (100, 200) -> col 16, row 20 ->
+    // SGR coords 17;21.
     h.window.exports.nativeWheel(-25, 100, 200);
-    expect(sentInput(h)).toEqual([`${ESC}[<64;17;21M`]);
+    expect(sentInput(h)).toEqual([`${ESC}[<65;17;21M`]);
 
-    // Finger down (positive dy) = wheel down (65); sub-tick deltas accumulate.
+    // Swipe DOWN (positive dy) scrolls back = wheel up (64); sub-tick deltas
+    // accumulate.
     h.messages.length = 0;
     h.window.exports.nativeWheel(10, 0, 0);   // remainder 10 — no tick
     h.window.exports.nativeWheel(10, 0, 0);   // remainder 20 — one tick
     h.window.exports.nativeWheel(10, 0, 0);   // remainder 10 — no tick
-    expect(sentInput(h)).toEqual([`${ESC}[<65;1;1M`]);
+    expect(sentInput(h)).toEqual([`${ESC}[<64;1;1M`]);
 });
 
 test('legacy mouse encodings: X10 protocol drops wheel, UTF-8 mode sends UTF-8 bytes', async () => {
@@ -97,22 +99,22 @@ test('nativeWheel clamps coordinates into the grid', async () => {
     h.messages.length = 0;
     // Far outside the grid clamps to the last cell (80x30 -> 79;29, 1-based 80;30).
     h.window.exports.nativeWheel(-25, 100000, 100000);
-    expect(sentInput(h)).toEqual([`${ESC}[<64;80;30M`]);
+    expect(sentInput(h)).toEqual([`${ESC}[<65;80;30M`]);
 });
 
-test('nativeWheel on the alternate screen sends cursor keys, three lines per tick', async () => {
+test('nativeWheel on the alternate screen sends cursor keys, three lines per tick, natural direction', async () => {
     const h = await loadBridge();
     h.terminal.buffer.active.type = 'alternate';
     h.parsed();
-    // One tick (20px) = 3 cursor ups.
+    // One tick (20px) of a swipe up = 3 cursor downs (show what is below).
     h.window.exports.nativeWheel(-20, 100, 200);
-    expect(sentInput(h)).toEqual([`${ESC}[A`.repeat(3)]);
-    // Two ticks down = 6 cursor downs; application cursor mode uses SS3.
+    expect(sentInput(h)).toEqual([`${ESC}[B`.repeat(3)]);
+    // Two ticks of a swipe down = 6 cursor ups; application cursor mode uses SS3.
     h.terminal.modes.applicationCursorKeysMode = true;
     h.parsed();
     h.messages.length = 0;
     h.window.exports.nativeWheel(45, 100, 200);
-    expect(sentInput(h)).toEqual([`${ESC}OB`.repeat(6)]);
+    expect(sentInput(h)).toEqual([`${ESC}OA`.repeat(6)]);
 });
 
 test('nativeWheel stays inert once the program releases the screen', async () => {
