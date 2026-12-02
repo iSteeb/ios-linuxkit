@@ -262,6 +262,10 @@ do_exec:
         err = create_stdio(console, TTY_CONSOLE_MAJOR, 1);
         if (err < 0)
             return err;
+        // Host terminal resizes reach the guest console as SIGWINCH.
+        err = start_console_resize_watcher();
+        if (err < 0)
+            return err;
     } else {
         err = create_piped_stdio();
         if (err < 0)

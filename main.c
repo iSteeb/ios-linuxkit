@@ -204,6 +204,11 @@ static void apply_env_bind_mounts(void) {
 }
 
 int main(int argc, char *const argv[]) {
+    // Host terminal resizes must reach the sigwait() thread in the console
+    // resize watcher, not a thread that ignores them: block SIGWINCH before
+    // any thread exists (harmless when stdin is not a terminal).
+    block_console_resize_signal();
+
     // Save host terminal settings so we can restore on exit
     if (isatty(STDIN_FILENO)) {
         if (tcgetattr(STDIN_FILENO, &saved_termios) == 0) {

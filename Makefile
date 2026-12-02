@@ -107,6 +107,11 @@ test-arm64-native-emitter: build-arm64-native build-arm64-profile-exact
 test-aot-generator:
 	bun test tests/arm64/native-aot/generator.test.ts
 
+# CLI: a host terminal resize must reach the guest as SIGWINCH (needs a host /bin/bash).
+.PHONY: test-console-resize
+test-console-resize: build-arm64-linux
+	ISH_BIN="$(abspath $(RELEASE_BUILD_DIR))/ish" python3 tests/host/console-resize-sigwinch.py
+
 .PHONY: test-aot-kit test-xcode-gadget-guard test-darwin-feature-macros
 test-darwin-feature-macros:
 	bun test --timeout 60000 tests/host/darwin-feature-macros.test.ts

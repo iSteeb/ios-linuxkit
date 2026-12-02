@@ -58,6 +58,7 @@ This builds release and debug variants. Treat compiler errors, assembler errors 
 | Release runtime | `make test-arm64-runtime-coverage` | Shell, package manager, C fixtures and language runtimes. |
 | Debug runtime | `make test-arm64-runtime-coverage-debug` | Same suite with the debug binary. |
 | CLI corner cases | `make test-arm64-cli-corner-smoke` | TUI, DNS, HTTPS, Git, Docker probes and command-line packages. |
+| CLI terminal resize | `make test-console-resize` | Host pty resize reaches the guest as `SIGWINCH` with the new size (needs a host `/bin/bash`). |
 | npm CLI packages | `make test-arm64-npm-cli-runtime-coverage` | Moving npm CLI install and startup paths. |
 | Multi-manager CLI packages | `make test-arm64-cli-package-runtime-coverage` | npm, Bun and pip lanes selected by `CLI_PACKAGE_MANAGERS`. |
 | Internal continue | `make test-arm64-internal-continue-fixtures` | Opt-in executor path and first-call-site fixtures. |

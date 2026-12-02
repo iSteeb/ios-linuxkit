@@ -102,6 +102,8 @@ gadget-only.
 ./build-arm64-linux/ish -r / /bin/echo hello
 ```
 
+When stdin and stdout are a terminal, the guest console follows the host terminal: resizing the terminal window updates the guest's window size and delivers `SIGWINCH` to its foreground process group (`make test-console-resize` checks this with the host shell).
+
 This is useful for a small smoke test when the host contains AArch64 Linux programs. With `/` as the root, the current launcher can print `init: failed to chmod /dev/shm: Operation not permitted` because it attempts to enforce guest `/dev/shm` permissions on the host mount; the command still exits with the guest program's status. Realfs exposes the selected host tree. Prefer a restricted directory for ordinary tests; this runtime is not a security boundary for hostile guest code, even with a restricted realfs root.
 
 Common command-line options implemented by `xX_main_Xx.h` are:

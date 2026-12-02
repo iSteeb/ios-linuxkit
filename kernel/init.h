@@ -10,5 +10,9 @@ int become_first_process(void);
 int become_new_init_child(void);
 int create_stdio(const char *file, int major, int minor);
 int create_piped_stdio(void);
+// CLI: propagate host terminal resizes to the guest console tty (SIGWINCH).
+// block_console_resize_signal() must run before any thread is created.
+void block_console_resize_signal(void);
+int start_console_resize_watcher(void);
 
 #endif

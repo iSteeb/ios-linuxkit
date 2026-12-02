@@ -2,6 +2,8 @@
 #include <string.h>
 #include <time.h>
 #include <sys/stat.h>
+#include <sys/ioctl.h>
+#include <pthread.h>
 #include "fs/dev.h"
 #include "fs/devices.h"
 #include "fs/fd.h"
@@ -202,5 +204,55 @@ int create_piped_stdio() {
         current->files->files[i] = fd;
         current->files->generation[i]++;
     }
+    return 0;
+}
+
+// ── CLI: host terminal resizes ─────────────────────────────────────────────
+// In the CLI the guest console *is* the host terminal. A SIGWINCH on the
+// emulator process must therefore become a window-size update on the guest
+// console tty, which is what delivers SIGWINCH to the guest's foreground
+// process group (the iOS app does the same from its terminal frontend).
+static sigset_t console_resize_signals;
+static struct tty *console_resize_tty;
+
+// Must run before any other thread exists: the host kernel delivers a
+// process-directed SIGWINCH to any thread that does not block it (and then
+// drops it, SIGWINCH being ignored by default), so every thread has to block
+// it for the sigwait() below to ever see one.
+void block_console_resize_signal(void) {
+    sigemptyset(&console_resize_signals);
+    sigaddset(&console_resize_signals, SIGWINCH);
+    pthread_sigmask(SIG_BLOCK, &console_resize_signals, NULL);
+}
+
+// The update runs on a dedicated thread blocked in sigwait(), never inside a
+// host signal handler on a thread that executes guest code.
+static void *console_resize_thread(void *unused) {
+    (void) unused; // pthread entry point signature
+    int sig;
+    struct winsize ws;
+    for (;;) {
+        if (sigwait(&console_resize_signals, &sig) != 0)
+            break;
+        if (ioctl(STDIN_FILENO, TIOCGWINSZ, &ws) != 0 || ws.ws_col == 0 || ws.ws_row == 0)
+            continue;
+        lock(&console_resize_tty->lock);
+        tty_set_winsize(console_resize_tty, (struct winsize_) {.col = ws.ws_col, .row = ws.ws_row});
+        unlock(&console_resize_tty->lock);
+    }
+    return NULL;
+}
+
+int start_console_resize_watcher(void) {
+    struct tty_driver *driver = tty_drivers[TTY_CONSOLE_MAJOR];
+    if (driver == NULL)
+        return _ENXIO;
+    console_resize_tty = tty_get(driver, TTY_CONSOLE_MAJOR, console_minor);
+    if (IS_ERR(console_resize_tty))
+        return PTR_ERR(console_resize_tty);
+    pthread_t thread;
+    if (pthread_create(&thread, NULL, console_resize_thread, NULL) != 0)
+        return _ENOMEM;
+    pthread_detach(thread);
     return 0;
 }
