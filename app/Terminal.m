@@ -36,9 +36,6 @@ typedef struct linux_tty *tty_t;
 
 @property DelayedUITask *refreshTask;
 @property BOOL applicationCursor;
-// Set once the loaded frontend announced exports.nativeKey (xterm.js bridge);
-// the Ghostty frontend keeps native's legacy key encoding.
-@property BOOL keyEncoder;
 // Terminal mode flags mirrored from the frontend (propUpdate) — the guest
 // program's DECSET state, owned by xterm.js. See syncModes in
 // xterm-term-bridge.js; input encoding and routing read them there.

@@ -34,6 +34,9 @@ struct tty;
 @property (readonly) WKWebView *webView;
 @property (nonatomic, copy) NSString *bootstrapStyleJSON;
 @property (nonatomic) BOOL enableVoiceOverAnnounce;
+// YES once the loaded frontend announced exports.nativeKey (xterm.js bridge);
+// the Ghostty frontend keeps the native legacy key encoding. Set via propUpdate.
+@property (nonatomic) BOOL keyEncoder;
 // Use KVO on this
 @property (readonly) BOOL loaded;
 
