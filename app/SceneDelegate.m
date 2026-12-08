@@ -7,6 +7,7 @@
 
 #import "SceneDelegate.h"
 #import "AboutViewController.h"
+#import "AppDelegate.h"
 
 TerminalViewController *currentTerminalViewController = NULL;
 
@@ -28,6 +29,11 @@ static NSString *const TerminalUUID = @"TerminalUUID";
         self.window.rootViewController = vc;
         return;
     }
+
+    // A connecting scene means a foreground UI is about to be used: make sure
+    // the kernel is booted (it is skipped when iOS launches the app into the
+    // background). Idempotent, so a foreground launch is unaffected.
+    [AppDelegate bootIfNeeded];
 
     TerminalViewController *vc = (TerminalViewController *) self.window.rootViewController;
     vc.sceneSession = session;

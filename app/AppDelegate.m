@@ -339,6 +339,19 @@ void SyncHostname(void) {
     return bootError;
 }
 
++ (void)bootIfNeeded {
+    // Idempotent: the kernel is booted exactly once per process, on the main
+    // thread (the default-root import requires it; see -boot). Called at
+    // launch when foregrounded, otherwise from sceneDidBecomeActive.
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        AppDelegate *delegate = (AppDelegate *) UIApplication.sharedApplication.delegate;
+        bootError = [delegate boot];
+        if (bootError < 0)
+            NSLog(@"boot failed with code %d", bootError);
+    });
+}
+
 - (BOOL)application:(UIApplication *)application willFinishLaunchingWithOptions:(NSDictionary<UIApplicationLaunchOptionsKey,id> *)launchOptions {
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
     if ([defaults boolForKey:@"hail mary"]) {
@@ -349,7 +362,15 @@ void SyncHostname(void) {
     if ([NSUserDefaults.standardUserDefaults boolForKey:@"recovery"])
         return YES;
 
-    bootError = [self boot];
+    // Boot the kernel lazily. iOS relaunches apps in the background (scene
+    // restoration, background fetch, pushes); booting the whole Linux kernel
+    // on the main thread during such a wake burns the background budget and
+    // RunningBoard kills the app with 0xdead10cc (watchdog: took too long to
+    // suspend) — surfacing as a spurious "termulator crashed" notification
+    // on unlock. The app cannot be used without a foreground scene anyway,
+    // so boot on launch only when already active, else on first activation.
+    if (UIApplication.sharedApplication.applicationState == UIApplicationStateActive)
+        [AppDelegate bootIfNeeded];
 
 #if ISH_LINUX
     [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationWillEnterForegroundNotification object:UIApplication.sharedApplication queue:nil usingBlock:^(NSNotification * _Nonnull note) {

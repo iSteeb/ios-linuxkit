@@ -14,6 +14,9 @@
 
 #if !ISH_LINUX
 + (int)bootError;
+// Boots the kernel exactly once per process if it has not booted yet. Called
+// at launch when foregrounded, and again when a scene connects (idempotent).
++ (void)bootIfNeeded;
 #endif
 
 @end
