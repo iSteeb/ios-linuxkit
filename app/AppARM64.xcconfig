@@ -3,7 +3,7 @@
 #include "XtermRenderer.xcconfig"
 
 // ARM64 app release version, independent of inherited non-ARM64 targets.
-MARKETING_VERSION = 2.7.9
+MARKETING_VERSION = 2.7.10
 
 // The engine is hand-written ARM64 (gadget assembly, generated cpu-offsets
 // header): it has no x86_64 slice. Pin the simulator to arm64 too, so a

@@ -18,7 +18,7 @@ This is a reusable runtime kit. The terminal is a reference shell; the runtime a
 
 ## Current state
 
-The current source version is **2.7.9** with Apple build-number floor **850** (the TestFlight pipeline adds its run number) ([release notes](docs/reports/releases/IOS_LINUXKIT_2.7.9.md)). The repository supports ARM64 Linux programs. Ordinary builds use the interpreter. Optional ahead-of-time (AOT) builds include translated Linux code in the application executable, without generating executable code at runtime. The accelerated iOS build includes Bun and the Go toolchain; code without a matching translation uses the interpreter.
+The current source version is **2.7.10** with Apple build-number floor **850** (the TestFlight pipeline adds its run number) ([release notes](docs/reports/releases/IOS_LINUXKIT_2.7.10.md)). The repository supports ARM64 Linux programs. Ordinary builds use the interpreter. Optional ahead-of-time (AOT) builds include translated Linux code in the application executable, without generating executable code at runtime. The accelerated iOS build includes Bun and the Go toolchain; code without a matching translation uses the interpreter.
 
 Linux experiments support training-profile-selected AOT images with lower resident memory, while preserving interpreter fallback. The [RSS/timing report](docs/reports/audits/AOT_RSS_OPTIM_2026-11-16.md) and [fresh phase profiles](docs/reports/audits/AOT_PHASE_PROFILE_2026-11-16.md) record the trade-off: lower selected-image RSS and a capacity-neutral block-hash improvement, but no demonstrated AOT break-even through work count64. Gadget execution remains the default; Apple/device qualification is separate.
 

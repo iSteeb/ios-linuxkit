@@ -1,6 +1,6 @@
 # iOS application
 
-The Xcode project contains two reference ARM64 application schemes and an isolated AOT bootstrap scheme. They package the userspace Linux runtime and an AArch64 Alpine rootfs into an iOS application. The current shared version is 2.7.9 with Apple build-number floor 850 (TestFlight CI adds its run number); [RELEASES.md](RELEASES.md) defines how to change them.
+The Xcode project contains two reference ARM64 application schemes and an isolated AOT bootstrap scheme. They package the userspace Linux runtime and an AArch64 Alpine rootfs into an iOS application. The current shared version is 2.7.10 with Apple build-number floor 850 (TestFlight CI adds its run number); [RELEASES.md](RELEASES.md) defines how to change them.
 
 ## Requirements
 
