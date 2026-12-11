@@ -15,6 +15,13 @@
 - `tlb_attach` is called with a bare `struct mmu` by tests (tests/arm64/upstream/tlb-stale*.c), and fixtures run the real gadgets on a bare `struct mmu` with fake `mmu_ops` (dczva-retry.c, tests/host/*-differential.c): nothing on the gadget path may `container_of(mmu, struct mem, mmu)`. Locking that needs the `struct mem` belongs in the real mmu op (`mem_mmu_translate`). [CODE 2026-12-11, emu/tlb.c tlb_handle_miss]
 - Fixtures that mirror `task_run_current` around `cpu_run_to_interrupt` must follow its current locking (cow-store.c): the thread holds no `mem->lock` read lock across a run, and the translation of a miss takes it; `mem_ptr` releases exactly one read hold for an upgrade. [CODE 2026-12-11, kernel/task.c execution_enter]
 
+## App Store delivery
+- ITMS-90683 keys off the APIs the binary links, not off what Info.plist declares: removing a usage-description string while code still references the API (`requestAlwaysAuthorization` in app/LocationDevice.m, after 2.7.7) draws the warning on the next upload. Remove the code path or the string, never only the string; PRIVACY.md's permissions paragraph is the source of truth for which. [TOOL 2026-12-11, build 864]
+
+## iOS code without Xcode
+- A row appended in code to a static storyboard table can crash on device (the controller's static data source indexes its own cells). Add a real cell to the storyboard XML (new ids, label, and an `<outlet>` in the view controller's connections), as About.storyboard's `lct-D1-cell`; ibtool then reports mistakes at build time. [CODE 2026-12-11]
+- Check Objective-C from delphi with `clang -fsyntax-only -x objective-c -fobjc-runtime=ios-14.0 -fobjc-arc -fblocks` against stub headers (kept in /tmp/smp-bench/objcstub; rebuild them if /tmp was wiped). It does not verify the SDK, but it caught a non-constant static initialiser, a block literal whose inferred return type did not match the parameter, and a const/non-const definition mismatch before CI. [TOOL 2026-12-11]
+
 ## Measurement
 - `ISH_ARM64_BLOCK_STATS=1` on the CLI prints `entries/cache_hits/cache_misses/compiled/guest_bytes` at exit: `compiled` and `guest_bytes` far beyond the program's code size mean blocks are being invalidated spuriously (delphi: a Go compiler run showed 15.5 M compiled / 485 MB before the page-bucket fix, 126 k / 4.2 MB after). [TOOL 2026-12-11]
 - delphi is a live multi-user box: take at least five runs and use min or median; one reading can be 2× off, and overlapping strace or sudo runs of your own cause it. [TOOL 2026-12-11]

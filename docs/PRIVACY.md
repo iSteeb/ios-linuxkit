@@ -1,6 +1,6 @@
 # termulator — Privacy Policy
 
-**Effective date:** 29 November 2026
+**Effective date:** 11 December 2026
 **Applies to:** termulator for iOS and iPadOS (bundle ID `dev.isteeb.linuxkit`)
 **Developer:** Steven Duzevich (`dev.isteeb.linuxkit`)
 
@@ -30,7 +30,9 @@ None. The app does not integrate any analytics, advertising, crash-reporting or 
 
 ## Permissions
 
-The app does not request access to your location, contacts, camera, microphone, photos or health data. It uses the iOS clipboard only when you copy or paste text in the terminal, at your request.
+The app does not request access to your contacts, camera, microphone, photos or health data. It uses the iOS clipboard only when you copy or paste text in the terminal, at your request.
+
+**Location** is off by default. If you switch on **Location Diary** in the app's settings, the app reads your approximate position (to about three kilometres) so that it can stay active in the background while Linux keeps running, and it shows you the positions of the last five minutes. It keeps those entries in memory for five minutes and then discards them. It does not save them, look up addresses for them, or send them anywhere: location data never leaves your device. Switching Location Diary off stops all location updates.
 
 ## Children
 

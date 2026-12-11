@@ -349,6 +349,8 @@ void SyncHostname(void) {
         bootError = [delegate boot];
         if (bootError < 0)
             NSLog(@"boot failed with code %d", bootError);
+        else
+            [LocationDiaryManager.shared linuxDidStart];
     });
 }
 

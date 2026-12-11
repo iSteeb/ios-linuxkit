@@ -14,12 +14,14 @@
 #import "iOSFS.h"
 #import "MountsViewController.h"
 #import "ExtraKeysEditorViewController.h"
+#import "LocationDevice.h"
 #import "UIApplication+OpenURL.h"
 #import "NSObject+SaneKVO.h"
 
 @interface AboutViewController ()
 @property (weak, nonatomic) IBOutlet UITableViewCell *capsLockMappingCell;
 @property (weak, nonatomic) IBOutlet UITableViewCell *extraKeysCell;
+@property (weak, nonatomic) IBOutlet UITableViewCell *locationDiaryCell;
 @property (weak, nonatomic) IBOutlet UITableViewCell *themeCell;
 @property (weak, nonatomic) IBOutlet UISwitch *disableDimmingSwitch;
 @property (weak, nonatomic) IBOutlet UITextField *launchCommandField;
@@ -93,6 +95,7 @@
     self.disableDimmingSwitch.on = UserPreferences.shared.shouldDisableDimming;
     self.launchCommandField.text = [UserPreferences.shared.launchCommand componentsJoinedByString:@" "];
     self.bootCommandField.text = [UserPreferences.shared.bootCommand componentsJoinedByString:@" "];
+    self.locationDiaryCell.detailTextLabel.text = LocationDiaryManager.shared.mode == LocationDiaryModeOff ? @"Off" : @"On";
 
     [self.tableView reloadData];
 }
@@ -105,6 +108,9 @@
         [self.navigationController pushViewController:[MountsViewController new] animated:YES];
     } else if (cell == self.extraKeysCell) {
         [self.navigationController pushViewController:[[ExtraKeysEditorViewController alloc] init] animated:YES];
+    } else if (cell == self.locationDiaryCell) {
+        [self.navigationController pushViewController:[[LocationDiaryViewController alloc] initWithStyle:UITableViewStyleInsetGrouped]
+                                         animated:YES];
     } else if (cell == self.exportContainerCell) {
         // copy the files to the app container so they can be extracted from iTunes file sharing
         NSURL *container = ContainerURL();

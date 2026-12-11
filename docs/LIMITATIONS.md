@@ -76,6 +76,13 @@ The code tracks guest read, write and execute permissions. Some comments and pat
 
 In ordinary builds, `kernel/calls.c` may demand-map readable zeros after an unmapped read fault if a mapped neighbour exists within 16 pages (64 KiB). This is separate from the compile-time-disabled broad synthetic recovery mode. A single-page unmap can therefore fail to deliver the SIGSEGV that native Linux would deliver. Targeted V8 recovery paths also remain. The September load-PC test uses an isolated two-page unmap to obtain a real fault; it does not validate second-page-only faults or general `PROT_NONE` enforcement. See the [dated investigation](reports/benchmarks/ARM_LINUX_LOAD_PC_2026-09-05.md).
 
+## Background operation
+
+iOS suspends the app soon after you leave it, which stops Linux. The Location
+Diary setting keeps the app active while it is on by using location services
+at about three-kilometre accuracy, as rootshell's Location Diary does. It is
+off by default, costs battery, and has no Live Activity yet.
+
 ## Host differences
 
 Linux and Darwin use different signal frames, polling facilities, socket behaviours, filesystem metadata and synchronisation APIs. The platform layer covers named seams, but some conditional code remains in socket, polling, native-offload and lock paths.
