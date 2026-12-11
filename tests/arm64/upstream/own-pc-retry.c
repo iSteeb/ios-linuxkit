@@ -61,9 +61,19 @@ static const struct test tests[] = {
     T(0xa90127e8, "stp x8, x9, [sp, #16]", STORE, 8, 9, 16, 8, false, false),
     T(0x290224a8, "stp w8, w9, [x5, #16]", STORE, 8, 9, 16, 4, false, false),
     T(0x290227e8, "stp w8, w9, [sp, #16]", STORE, 8, 9, 16, 4, false, false),
-    // Control: a register-offset load is still a 3-gadget sequence with the
+    // Register-offset forms with an unextended offset register.
+    T(0x386768a8, "ldrb w8, [x5, x7]", LOAD, 8, NONE, 8, 1, false, false),
+    T(0x786768a8, "ldrh w8, [x5, x7]", LOAD, 8, NONE, 8, 2, false, false),
+    T(0xb86768a8, "ldr w8, [x5, x7]", LOAD, 8, NONE, 8, 4, false, false),
+    T(0xb8a768a8, "ldrsw x8, [x5, x7]", LOAD, 8, NONE, 8, 4, true, false),
+    T(0xf86768a8, "ldr x8, [x5, x7]", LOAD, 8, NONE, 8, 8, false, false),
+    T(0x382768a8, "strb w8, [x5, x7]", STORE, 8, NONE, 8, 1, false, false),
+    T(0x782768a8, "strh w8, [x5, x7]", STORE, 8, NONE, 8, 2, false, false),
+    T(0xb82768a8, "str w8, [x5, x7]", STORE, 8, NONE, 8, 4, false, false),
+    T(0xf82768a8, "str x8, [x5, x7]", STORE, 8, NONE, 8, 8, false, false),
+    // Control: an unscaled load is still a 3-gadget sequence with the
     // standalone precise-PC save in front of it.
-    T(0xf86768a8, "ldr x8, [x5, x7]", LOAD, 8, NONE, 8, 8, false, true),
+    T(0xf84080a8, "ldur x8, [x5, #8]", LOAD, 8, NONE, 8, 8, false, true),
 };
 
 static uint32_t instructions[PAGE_SIZE / 4] = {

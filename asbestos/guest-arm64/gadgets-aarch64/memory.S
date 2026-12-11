@@ -796,8 +796,8 @@ fused_ldr32_cbnz_have_base:
 
 // LDRSW Xd, [Xn, Xm{, LSL #shift}] - fused sign-extending 32-bit load, register offset
 .gadget load32_sx_reg
-    ldr x22, [_pc]
-    add _pc, _pc, #8
+    ldp x22, x8, [_pc], #16    // parameter word, then the precise PC this gadget carries itself
+    str x8, [_cpu, #LOCAL_jit_saved_pc]
     ubfx x9, x22, #8, #5        // rn
     ubfx x10, x22, #16, #5      // rm
     ubfx x12, x22, #24, #3      // shift
@@ -831,8 +831,8 @@ fused_ldr32_cbnz_have_base:
 
 // LDR Xd, [Xn, Xm{, LSL #shift}] - fused 64-bit load, register offset
 .gadget load64_reg
-    ldr x22, [_pc]
-    add _pc, _pc, #8
+    ldp x22, x8, [_pc], #16    // parameter word, then the precise PC this gadget carries itself
+    str x8, [_cpu, #LOCAL_jit_saved_pc]
     ubfx x9, x22, #8, #5
     ubfx x10, x22, #16, #5
     ubfx x12, x22, #24, #3
@@ -864,8 +864,8 @@ fused_ldr32_cbnz_have_base:
 
 // LDR Wd, [Xn, Xm{, LSL #shift}] - fused 32-bit load, register offset
 .gadget load32_reg
-    ldr x22, [_pc]
-    add _pc, _pc, #8
+    ldp x22, x8, [_pc], #16    // parameter word, then the precise PC this gadget carries itself
+    str x8, [_cpu, #LOCAL_jit_saved_pc]
     ubfx x9, x22, #8, #5
     ubfx x10, x22, #16, #5
     ubfx x12, x22, #24, #3
@@ -897,8 +897,8 @@ fused_ldr32_cbnz_have_base:
 
 // LDRH Wd, [Xn, Xm{, LSL #shift}] - fused 16-bit load, register offset
 .gadget load16_reg
-    ldr x22, [_pc]
-    add _pc, _pc, #8
+    ldp x22, x8, [_pc], #16    // parameter word, then the precise PC this gadget carries itself
+    str x8, [_cpu, #LOCAL_jit_saved_pc]
     ubfx x9, x22, #8, #5
     ubfx x10, x22, #16, #5
     ubfx x12, x22, #24, #3
@@ -930,8 +930,8 @@ fused_ldr32_cbnz_have_base:
 
 // LDRB Wd, [Xn, Xm{, LSL #shift}] - fused 8-bit load, register offset
 .gadget load8_reg
-    ldr x22, [_pc]
-    add _pc, _pc, #8
+    ldp x22, x8, [_pc], #16    // parameter word, then the precise PC this gadget carries itself
+    str x8, [_cpu, #LOCAL_jit_saved_pc]
     ubfx x9, x22, #8, #5
     ubfx x10, x22, #16, #5
     ubfx x12, x22, #24, #3
@@ -963,8 +963,8 @@ fused_ldr32_cbnz_have_base:
 
 // STR Xt, [Xn, Xm{, LSL #shift}] - fused 64-bit store, register offset
 .gadget store64_reg
-    ldr x22, [_pc]
-    add _pc, _pc, #8
+    ldp x22, x8, [_pc], #16    // parameter word, then the precise PC this gadget carries itself
+    str x8, [_cpu, #LOCAL_jit_saved_pc]
     and x8, x22, #0x1f          // rt (source register)
     add x11, _cpu, #CPU_x0
     cmp x8, #31
@@ -998,8 +998,8 @@ fused_ldr32_cbnz_have_base:
 
 // STR Wt, [Xn, Xm{, LSL #shift}] - fused 32-bit store, register offset
 .gadget store32_reg
-    ldr x22, [_pc]
-    add _pc, _pc, #8
+    ldp x22, x8, [_pc], #16    // parameter word, then the precise PC this gadget carries itself
+    str x8, [_cpu, #LOCAL_jit_saved_pc]
     and x8, x22, #0x1f
     add x11, _cpu, #CPU_x0
     cmp x8, #31
@@ -1033,8 +1033,8 @@ fused_ldr32_cbnz_have_base:
 
 // STRH Wt, [Xn, Xm{, LSL #shift}] - fused 16-bit store, register offset
 .gadget store16_reg
-    ldr x22, [_pc]
-    add _pc, _pc, #8
+    ldp x22, x8, [_pc], #16    // parameter word, then the precise PC this gadget carries itself
+    str x8, [_cpu, #LOCAL_jit_saved_pc]
     and x8, x22, #0x1f
     add x11, _cpu, #CPU_x0
     cmp x8, #31
@@ -1068,8 +1068,8 @@ fused_ldr32_cbnz_have_base:
 
 // STRB Wt, [Xn, Xm{, LSL #shift}] - fused 8-bit store, register offset
 .gadget store8_reg
-    ldr x22, [_pc]
-    add _pc, _pc, #8
+    ldp x22, x8, [_pc], #16    // parameter word, then the precise PC this gadget carries itself
+    str x8, [_cpu, #LOCAL_jit_saved_pc]
     and x8, x22, #0x1f
     add x11, _cpu, #CPU_x0
     cmp x8, #31

@@ -3378,8 +3378,11 @@ static int gen_ldst(struct gen_state *state, uint32_t insn) {
                     case 3: gadget = gadget_load64_reg; break;
                     default: gen_interrupt(state, INT_UNDEFINED); return 0;
                 }
+                // These gadgets carry their precise PC after their parameter word.
+                gen_ldst_own_pc(state);
                 gen(state, (unsigned long) gadget);
                 gen(state, fused_param);
+                gen(state, state->orig_ip);
             } else {
                 void *gadget;
                 switch (size) {
@@ -3389,8 +3392,10 @@ static int gen_ldst(struct gen_state *state, uint32_t insn) {
                     case 3: gadget = gadget_store64_reg; break;
                     default: gen_interrupt(state, INT_UNDEFINED); return 0;
                 }
+                gen_ldst_own_pc(state);
                 gen(state, (unsigned long) gadget);
                 gen(state, fused_param);
+                gen(state, state->orig_ip);
             }
         } else {
             // Fallback 3-gadget path for extend types other than UXTX,
