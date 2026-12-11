@@ -142,9 +142,7 @@ static void locationStateInit(void) {
 }
 
 - (CLAuthorizationStatus)authorizationStatus {
-    if (@available(iOS 14, *))
-        return _locationManager.authorizationStatus;
-    return [CLLocationManager authorizationStatus];
+    return _locationManager.authorizationStatus;
 }
 
 - (void)requestAuthorization {
@@ -254,12 +252,7 @@ static void locationStateInit(void) {
 
 #pragma mark CLLocationManagerDelegate
 
-- (void)locationManagerDidChangeAuthorization:(CLLocationManager *)manager API_AVAILABLE(ios(14.0)) {
-    [self _updateTracking];
-    [self _notify];
-}
-
-- (void)locationManager:(CLLocationManager *)manager didChangeAuthorizationStatus:(CLAuthorizationStatus)status {
+- (void)locationManagerDidChangeAuthorization:(CLLocationManager *)manager {
     [self _updateTracking];
     [self _notify];
 }
