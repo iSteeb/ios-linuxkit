@@ -996,6 +996,19 @@ static void gen(struct gen_state *state, unsigned long thing) {
     state->block->code[state->size++] = thing;
 }
 
+// gen_ldst starts every load or store with the standalone precise-PC save,
+// which is one more dispatch. A gadget that reads its PC from its own stream
+// words (see gadget_load64_imm_fast) takes that save back out of the stream:
+// call this before emitting the instruction's first word.
+static void gen_ldst_own_pc(struct gen_state *state) {
+    if (state->oom)
+        return;
+    assert(state->size >= 2);
+    assert(state->block->code[state->size - 2] == (unsigned long) gadget_set_jit_saved_pc);
+    assert(state->block->code[state->size - 1] == state->orig_ip);
+    state->size -= 2;
+}
+
 static bool gen_record_internal_continue_patch(struct gen_state *state, unsigned patch_ip, unsigned target_ip) {
     if (state->internal_continue_count >= GEN_INTERNAL_CONTINUE_MAX)
         return false;
@@ -1818,6 +1831,7 @@ static int try_fuse_ldr64_cbz64(struct gen_state *state, uint32_t rn, uint32_t r
     unsigned long fake_fallthrough = (unsigned long)state->ip | (1UL << 63);
 
     ARM64_FUSION_STAT_INC(arm64_fusion_ldr64_cbz64_count);
+    gen_ldst_own_pc(state);
     gen(state, (unsigned long)(is_cbnz ? gadget_fused_ldr64_cbnz_imm : gadget_fused_ldr64_cbz_imm));
     gen(state, rt | (rn << 8) | ((uint64_t)imm12 << 16));
     gen(state, state->orig_ip);
@@ -1850,6 +1864,7 @@ static int try_fuse_ldr64_sp_cbz64(struct gen_state *state, uint32_t rn, uint32_
     unsigned long fake_fallthrough = (unsigned long)state->ip | (1UL << 63);
 
     ARM64_FUSION_STAT_INC(arm64_fusion_ldr64_sp_cbz64_count);
+    gen_ldst_own_pc(state);
     gen(state, (unsigned long)(is_cbnz ? gadget_fused_ldr64_sp_cbnz_imm : gadget_fused_ldr64_sp_cbz_imm));
     gen(state, rt | ((uint64_t)imm12 << 16));
     gen(state, state->orig_ip);
@@ -2967,16 +2982,12 @@ static int gen_branch(struct gen_state *state, uint32_t insn) {
  * Loads and Stores
  */
 static int gen_ldst(struct gen_state *state, uint32_t insn) {
-    // Normal-register LDR X unsigned-immediate saves its retry PC in the load
-    // gadget itself (as does its LDR+CBZ/CBNZ fusion). Avoid a separate gadget
-    // dispatch and code-stream pointer for this common case. All other memory
-    // instructions retain the standalone precise-PC save.
-    bool inline_load64_pc = (insn & 0xffc00000) == 0xf9400000 &&
-                           ((insn >> 5) & 0x1f) != 31 && (insn & 0x1f) != 31;
-    if (!inline_load64_pc) {
-        gen(state, (unsigned long) gadget_set_jit_saved_pc);
-        gen(state, state->orig_ip);
-    }
+    // Every load or store starts with the standalone precise-PC save, which is
+    // one more dispatch. Where the gadget carries its own PC in the stream
+    // (the unsigned-immediate and pair forms below, and the LDR X + CBZ/CBNZ
+    // fusions), gen_ldst_own_pc takes the save back out.
+    gen(state, (unsigned long) gadget_set_jit_saved_pc);
+    gen(state, state->orig_ip);
     uint32_t op0 = (insn >> 28) & 0xf;
 
     // Atomic memory operations (LSE): LDADD/LDCLR/LDEOR/LDSET/LDUMAX/LDUMIN/LDSMAX/LDSMIN/SWP
@@ -3238,10 +3249,11 @@ static int gen_ldst(struct gen_state *state, uint32_t insn) {
                                      (sp_fast ? gadget_load64_sp_imm : gadget_load64_imm); break;
                     default: gen_interrupt(state, INT_UNDEFINED); return 0;
                 }
+                // Every gadget here reads its precise PC after its parameter word.
+                gen_ldst_own_pc(state);
                 gen(state, (unsigned long) gadget);
                 gen(state, fused_param);
-                if (gadget == gadget_load64_imm_fast)
-                    gen(state, state->orig_ip);
+                gen(state, state->orig_ip);
             } else {
                 void *gadget;
                 switch (size) {
@@ -3253,8 +3265,10 @@ static int gen_ldst(struct gen_state *state, uint32_t insn) {
                                      (sp_fast ? gadget_store64_sp_imm : gadget_store64_imm); break;
                     default: gen_interrupt(state, INT_UNDEFINED); return 0;
                 }
+                gen_ldst_own_pc(state);
                 gen(state, (unsigned long) gadget);
                 gen(state, fused_param);
+                gen(state, state->orig_ip);
             }
         } else {
             // Fallback 3-gadget path for sign-extending 8/16-bit loads
@@ -3543,8 +3557,10 @@ static int gen_ldst(struct gen_state *state, uint32_t insn) {
                 gadget = fast_pair ? (is64 ? gadget_stp64_imm_fast : gadget_stp32_imm_fast)
                                    : (is64 ? gadget_stp64_imm : gadget_stp32_imm);
             }
+            gen_ldst_own_pc(state);
             gen(state, (unsigned long) gadget);
             gen(state, param);
+            gen(state, state->orig_ip);
             return 1;
         }
 

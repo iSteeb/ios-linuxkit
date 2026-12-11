@@ -281,8 +281,8 @@
 
 // LDR Xd, [Xn, #imm] - fused 64-bit load with unsigned offset
 .gadget load64_imm
-    ldr x22, [_pc]
-    add _pc, _pc, #8
+    ldp x22, x8, [_pc], #16    // parameter word, then the precise PC this gadget carries itself
+    str x8, [_cpu, #LOCAL_jit_saved_pc]
     ubfx x9, x22, #8, #5       // rn
     lsr x10, x22, #16           // offset (unsigned)
     add x11, _cpu, #CPU_x0
@@ -307,8 +307,8 @@
 
 // LDR Wd, [Xn, #imm] - fused 32-bit load with unsigned offset
 .gadget load32_imm
-    ldr x22, [_pc]
-    add _pc, _pc, #8
+    ldp x22, x8, [_pc], #16    // parameter word, then the precise PC this gadget carries itself
+    str x8, [_cpu, #LOCAL_jit_saved_pc]
     ubfx x9, x22, #8, #5
     lsr x10, x22, #16
     add x11, _cpu, #CPU_x0
@@ -333,8 +333,8 @@
 
 // LDRH Wd, [Xn, #imm] - fused 16-bit load with unsigned offset
 .gadget load16_imm
-    ldr x22, [_pc]
-    add _pc, _pc, #8
+    ldp x22, x8, [_pc], #16    // parameter word, then the precise PC this gadget carries itself
+    str x8, [_cpu, #LOCAL_jit_saved_pc]
     ubfx x9, x22, #8, #5
     lsr x10, x22, #16
     add x11, _cpu, #CPU_x0
@@ -359,8 +359,8 @@
 
 // LDRB Wd, [Xn, #imm] - fused 8-bit load with unsigned offset
 .gadget load8_imm
-    ldr x22, [_pc]
-    add _pc, _pc, #8
+    ldp x22, x8, [_pc], #16    // parameter word, then the precise PC this gadget carries itself
+    str x8, [_cpu, #LOCAL_jit_saved_pc]
     ubfx x9, x22, #8, #5
     lsr x10, x22, #16
     add x11, _cpu, #CPU_x0
@@ -385,8 +385,8 @@
 
 // LDRSW Xd, [Xn, #imm] - fused 32-bit sign-extending load with unsigned offset
 .gadget load32_sx_imm
-    ldr x22, [_pc]
-    add _pc, _pc, #8
+    ldp x22, x8, [_pc], #16    // parameter word, then the precise PC this gadget carries itself
+    str x8, [_cpu, #LOCAL_jit_saved_pc]
     ubfx x9, x22, #8, #5
     lsr x10, x22, #16
     add x11, _cpu, #CPU_x0
@@ -411,8 +411,8 @@
 
 // STR Xt, [Xn, #imm] - fused 64-bit store with unsigned offset
 .gadget store64_imm
-    ldr x22, [_pc]
-    add _pc, _pc, #8
+    ldp x22, x8, [_pc], #16    // parameter word, then the precise PC this gadget carries itself
+    str x8, [_cpu, #LOCAL_jit_saved_pc]
     and x8, x22, #0x1f          // rt (source register)
     add x11, _cpu, #CPU_x0
     cmp x8, #31
@@ -439,8 +439,8 @@
 
 // STR Wt, [Xn, #imm] - fused 32-bit store with unsigned offset
 .gadget store32_imm
-    ldr x22, [_pc]
-    add _pc, _pc, #8
+    ldp x22, x8, [_pc], #16    // parameter word, then the precise PC this gadget carries itself
+    str x8, [_cpu, #LOCAL_jit_saved_pc]
     and x8, x22, #0x1f
     add x11, _cpu, #CPU_x0
     cmp x8, #31
@@ -467,8 +467,8 @@
 
 // STRH Wt, [Xn, #imm] - fused 16-bit store with unsigned offset
 .gadget store16_imm
-    ldr x22, [_pc]
-    add _pc, _pc, #8
+    ldp x22, x8, [_pc], #16    // parameter word, then the precise PC this gadget carries itself
+    str x8, [_cpu, #LOCAL_jit_saved_pc]
     and x8, x22, #0x1f
     add x11, _cpu, #CPU_x0
     cmp x8, #31
@@ -495,8 +495,8 @@
 
 // STRB Wt, [Xn, #imm] - fused 8-bit store with unsigned offset
 .gadget store8_imm
-    ldr x22, [_pc]
-    add _pc, _pc, #8
+    ldp x22, x8, [_pc], #16    // parameter word, then the precise PC this gadget carries itself
+    str x8, [_cpu, #LOCAL_jit_saved_pc]
     and x8, x22, #0x1f
     add x11, _cpu, #CPU_x0
     cmp x8, #31
@@ -552,8 +552,8 @@
 
 // LDR Wd, [Xn, #imm] - fast path (rn!=31, rd!=31)
 .gadget load32_imm_fast
-    ldr x22, [_pc]
-    add _pc, _pc, #8
+    ldp x22, x8, [_pc], #16    // parameter word, then the precise PC this gadget carries itself
+    str x8, [_cpu, #LOCAL_jit_saved_pc]
     ubfx x9, x22, #8, #5
     lsr x10, x22, #16
     add x11, _cpu, #CPU_x0
@@ -577,8 +577,8 @@ fused_ldr32_cbz_have_base:
 
 // STR Xt, [Xn, #imm] - fast path (rn!=31, rt!=31)
 .gadget store64_imm_fast
-    ldr x22, [_pc]
-    add _pc, _pc, #8
+    ldp x22, x8, [_pc], #16    // parameter word, then the precise PC this gadget carries itself
+    str x8, [_cpu, #LOCAL_jit_saved_pc]
     and x8, x22, #0x1f          // rt (guaranteed != 31)
     add x11, _cpu, #CPU_x0
     ldr x23, [x11, x8, lsl #3]  // load value (no XZR check)
@@ -596,8 +596,8 @@ fused_ldr32_cbz_have_base:
 
 // STR Wt, [Xn, #imm] - fast path (rn!=31, rt!=31)
 .gadget store32_imm_fast
-    ldr x22, [_pc]
-    add _pc, _pc, #8
+    ldp x22, x8, [_pc], #16    // parameter word, then the precise PC this gadget carries itself
+    str x8, [_cpu, #LOCAL_jit_saved_pc]
     and x8, x22, #0x1f          // rt (guaranteed != 31)
     add x11, _cpu, #CPU_x0
     ldr x23, [x11, x8, lsl #3]
@@ -615,8 +615,8 @@ fused_ldr32_cbz_have_base:
 
 // LDRH Wd, [Xn, #imm] - fast path (rn!=31, rd!=31)
 .gadget load16_imm_fast
-    ldr x22, [_pc]
-    add _pc, _pc, #8
+    ldp x22, x8, [_pc], #16    // parameter word, then the precise PC this gadget carries itself
+    str x8, [_cpu, #LOCAL_jit_saved_pc]
     ubfx x9, x22, #8, #5       // rn (guaranteed != 31)
     lsr x10, x22, #16           // offset (unsigned)
     add x11, _cpu, #CPU_x0
@@ -634,8 +634,8 @@ fused_ldr32_cbz_have_base:
 
 // LDRB Wd, [Xn, #imm] - fast path (rn!=31, rd!=31)
 .gadget load8_imm_fast
-    ldr x22, [_pc]
-    add _pc, _pc, #8
+    ldp x22, x8, [_pc], #16    // parameter word, then the precise PC this gadget carries itself
+    str x8, [_cpu, #LOCAL_jit_saved_pc]
     ubfx x9, x22, #8, #5
     lsr x10, x22, #16
     add x11, _cpu, #CPU_x0
@@ -659,8 +659,8 @@ fused_ldr32_cbnz_have_base:
 
 // STRH Wt, [Xn, #imm] - fast path (rn!=31, rt!=31)
 .gadget store16_imm_fast
-    ldr x22, [_pc]
-    add _pc, _pc, #8
+    ldp x22, x8, [_pc], #16    // parameter word, then the precise PC this gadget carries itself
+    str x8, [_cpu, #LOCAL_jit_saved_pc]
     and x8, x22, #0x1f          // rt (guaranteed != 31)
     add x11, _cpu, #CPU_x0
     ldr x23, [x11, x8, lsl #3]  // load value (no XZR check)
@@ -678,8 +678,8 @@ fused_ldr32_cbnz_have_base:
 
 // STRB Wt, [Xn, #imm] - fast path (rn!=31, rt!=31)
 .gadget store8_imm_fast
-    ldr x22, [_pc]
-    add _pc, _pc, #8
+    ldp x22, x8, [_pc], #16    // parameter word, then the precise PC this gadget carries itself
+    str x8, [_cpu, #LOCAL_jit_saved_pc]
     and x8, x22, #0x1f
     add x11, _cpu, #CPU_x0
     ldr x23, [x11, x8, lsl #3]
@@ -706,8 +706,8 @@ fused_ldr32_cbnz_have_base:
 
 // LDR Xd, [SP, #imm] - SP-relative 64-bit load (rd!=31)
 .gadget load64_sp_imm
-    ldr x22, [_pc]
-    add _pc, _pc, #8
+    ldp x22, x8, [_pc], #16    // parameter word, then the precise PC this gadget carries itself
+    str x8, [_cpu, #LOCAL_jit_saved_pc]
     lsr x10, x22, #16           // offset (unsigned)
     ldr x12, [_cpu, #CPU_sp]    // direct SP load
     add _addr, x12, x10
@@ -723,8 +723,8 @@ fused_ldr32_cbnz_have_base:
 
 // LDR Wd, [SP, #imm] - SP-relative 32-bit load (rd!=31)
 .gadget load32_sp_imm
-    ldr x22, [_pc]
-    add _pc, _pc, #8
+    ldp x22, x8, [_pc], #16    // parameter word, then the precise PC this gadget carries itself
+    str x8, [_cpu, #LOCAL_jit_saved_pc]
     lsr x10, x22, #16
     ldr x12, [_cpu, #CPU_sp]
     add _addr, x12, x10
@@ -740,8 +740,8 @@ fused_ldr32_cbnz_have_base:
 
 // STR Xt, [SP, #imm] - SP-relative 64-bit store (rt!=31)
 .gadget store64_sp_imm
-    ldr x22, [_pc]
-    add _pc, _pc, #8
+    ldp x22, x8, [_pc], #16    // parameter word, then the precise PC this gadget carries itself
+    str x8, [_cpu, #LOCAL_jit_saved_pc]
     and x8, x22, #0x1f          // rt (guaranteed != 31)
     add x11, _cpu, #CPU_x0
     ldr x23, [x11, x8, lsl #3]  // load value (no XZR check)
@@ -758,8 +758,8 @@ fused_ldr32_cbnz_have_base:
 
 // STR Wt, [SP, #imm] - SP-relative 32-bit store (rt!=31)
 .gadget store32_sp_imm
-    ldr x22, [_pc]
-    add _pc, _pc, #8
+    ldp x22, x8, [_pc], #16    // parameter word, then the precise PC this gadget carries itself
+    str x8, [_cpu, #LOCAL_jit_saved_pc]
     and x8, x22, #0x1f
     add x11, _cpu, #CPU_x0
     ldr x23, [x11, x8, lsl #3]
@@ -1555,8 +1555,8 @@ atomic_casp_segfault:
 
 // Fast-path LDP Xt, Xt2, [Xn, #imm] (rn!=31, rt!=31, rt2!=31)
 .gadget ldp64_imm_fast
-    ldr x22, [_pc]
-    add _pc, _pc, #8
+    ldp x22, x8, [_pc], #16    // parameter word, then the precise PC this gadget carries itself
+    str x8, [_cpu, #LOCAL_jit_saved_pc]
     ubfx x9, x22, #16, #5          // rn
     sbfx x10, x22, #24, #16        // signed offset
     add x11, _cpu, #CPU_x0
@@ -1577,8 +1577,8 @@ atomic_casp_segfault:
 
 // Fast-path STP Xt, Xt2, [Xn, #imm] (rn!=31, rt!=31, rt2!=31)
 .gadget stp64_imm_fast
-    ldr x22, [_pc]
-    add _pc, _pc, #8
+    ldp x22, x8, [_pc], #16    // parameter word, then the precise PC this gadget carries itself
+    str x8, [_cpu, #LOCAL_jit_saved_pc]
     and x8, x22, #0x1f              // rt
     ubfx x9, x22, #8, #5            // rt2
     add x10, _cpu, #CPU_x0
@@ -1600,8 +1600,8 @@ atomic_casp_segfault:
 
 // Fast-path LDP Wt, Wt2, [Xn, #imm] (rn!=31, rt!=31, rt2!=31)
 .gadget ldp32_imm_fast
-    ldr x22, [_pc]
-    add _pc, _pc, #8
+    ldp x22, x8, [_pc], #16    // parameter word, then the precise PC this gadget carries itself
+    str x8, [_cpu, #LOCAL_jit_saved_pc]
     ubfx x9, x22, #16, #5          // rn
     sbfx x10, x22, #24, #16        // signed offset
     add x11, _cpu, #CPU_x0
@@ -1622,8 +1622,8 @@ atomic_casp_segfault:
 
 // Fast-path LDPSW Xt, Xt2, [Xn, #imm] (rn!=31, rt!=31, rt2!=31)
 .gadget ldpsw_imm_fast
-    ldr x22, [_pc]
-    add _pc, _pc, #8
+    ldp x22, x8, [_pc], #16    // parameter word, then the precise PC this gadget carries itself
+    str x8, [_cpu, #LOCAL_jit_saved_pc]
     ubfx x9, x22, #16, #5          // rn
     ubfx x10, x22, #24, #16
     sxth x10, w10                  // sign-extend offset
@@ -1644,8 +1644,8 @@ atomic_casp_segfault:
 
 // Fast-path STP Wt, Wt2, [Xn, #imm] (rn!=31, rt!=31, rt2!=31)
 .gadget stp32_imm_fast
-    ldr x22, [_pc]
-    add _pc, _pc, #8
+    ldp x22, x8, [_pc], #16    // parameter word, then the precise PC this gadget carries itself
+    str x8, [_cpu, #LOCAL_jit_saved_pc]
     and x8, x22, #0x1f              // rt
     ubfx x9, x22, #8, #5            // rt2
     add x10, _cpu, #CPU_x0
@@ -1667,8 +1667,8 @@ atomic_casp_segfault:
 
 // Fused LDP Xt, Xt2, [Xn, #imm] - 64-bit load pair with signed offset
 .gadget ldp64_imm
-    ldr x22, [_pc]
-    add _pc, _pc, #8
+    ldp x22, x8, [_pc], #16    // parameter word, then the precise PC this gadget carries itself
+    str x8, [_cpu, #LOCAL_jit_saved_pc]
     // Unpack parameters
     ubfx x9, x22, #16, #5          // rn
     sbfx x10, x22, #24, #16        // signed offset in bytes
@@ -1700,8 +1700,8 @@ atomic_casp_segfault:
 
 // Fused LDP Wt, Wt2, [Xn, #imm] - 32-bit load pair with signed offset
 .gadget ldp32_imm
-    ldr x22, [_pc]
-    add _pc, _pc, #8
+    ldp x22, x8, [_pc], #16    // parameter word, then the precise PC this gadget carries itself
+    str x8, [_cpu, #LOCAL_jit_saved_pc]
     ubfx x9, x22, #16, #5
     sbfx x10, x22, #24, #16
     add x11, _cpu, #CPU_x0
@@ -1731,8 +1731,8 @@ atomic_casp_segfault:
 
 // Fused LDPSW Xt, Xt2, [Xn, #imm] - sign-extending word load pair with signed offset
 .gadget ldpsw_imm
-    ldr x22, [_pc]
-    add _pc, _pc, #8
+    ldp x22, x8, [_pc], #16    // parameter word, then the precise PC this gadget carries itself
+    str x8, [_cpu, #LOCAL_jit_saved_pc]
     ubfx x9, x22, #16, #5
     ubfx x10, x22, #24, #16
     sxth x10, w10
@@ -1762,8 +1762,8 @@ atomic_casp_segfault:
 
 // Fused STP Xt, Xt2, [Xn, #imm] - 64-bit store pair with signed offset
 .gadget stp64_imm
-    ldr x22, [_pc]
-    add _pc, _pc, #8
+    ldp x22, x8, [_pc], #16    // parameter word, then the precise PC this gadget carries itself
+    str x8, [_cpu, #LOCAL_jit_saved_pc]
     // Load register values before write_prep (which clobbers x8-x10)
     and x8, x22, #0x1f              // rt
     ubfx x9, x22, #8, #5            // rt2
@@ -1798,8 +1798,8 @@ atomic_casp_segfault:
 
 // Fused STP Wt, Wt2, [Xn, #imm] - 32-bit store pair with signed offset
 .gadget stp32_imm
-    ldr x22, [_pc]
-    add _pc, _pc, #8
+    ldp x22, x8, [_pc], #16    // parameter word, then the precise PC this gadget carries itself
+    str x8, [_cpu, #LOCAL_jit_saved_pc]
     and x8, x22, #0x1f
     ubfx x9, x22, #8, #5
     add x10, _cpu, #CPU_x0

@@ -101,6 +101,9 @@ check "$TMP/gen-oom.log" 'gen-oom-actual-emitter-ok' "$TMP/gen-oom"
 "$CC" -O2 "${HOST_DEFS[@]}" -I"$PROJECT" -I"$BUILD_DIR" -pthread \
     "$HERE/dczva-retry.c" "${libs[@]}" -o "$TMP/dczva-retry"
 check "$TMP/dczva-retry.log" 'dczva-precise-retry-ok offsets=64' "$TMP/dczva-retry"
+"$CC" -O2 "${HOST_DEFS[@]}" -I"$PROJECT" -I"$BUILD_DIR" -pthread \
+    "$HERE/own-pc-retry.c" "${libs[@]}" -o "$TMP/own-pc-retry"
+check "$TMP/own-pc-retry.log" 'own-pc-retry-ok' "$TMP/own-pc-retry"
 # The renamed/discarded CLI main loses C's implicit return-0 rule. Suppress
 # that warning only; exercise the real handler with an exact byte-footprint test.
 "$CC" -O2 -Wall -Wextra -Werror -Wno-unused-parameter -Wno-return-type \
@@ -139,4 +142,4 @@ check "$TMP/guest-subms.log" ', 0 failed' "$ISH_BIN" -f "$ROOTFS" /tmp/upstream-
 for mode in sleep proc orphan; do
     check "$TMP/guest-lifecycle-$mode.log" "$(lifecycle_marker "$mode")" "$ISH_BIN" -f "$ROOTFS" /tmp/upstream-regress/lifecycle "$mode"
 done
-echo 'upstream-correctness-gate-ok: block invalidate; FMOV512; syscall52; timer/flags/signal; sleep/proc/orphan; subms; JIT OOM/crash context; failed-start rollback'
+echo 'upstream-correctness-gate-ok: block invalidate; own-PC loads and stores; FMOV512; syscall52; timer/flags/signal; sleep/proc/orphan; subms; JIT OOM/crash context; failed-start rollback'

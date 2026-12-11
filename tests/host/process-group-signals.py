@@ -35,20 +35,26 @@ class Guest:
         self.read_until(r"\$ |# ", 6)
 
     def read_until(self, pattern, timeout):
+        # Test what is already buffered before waiting for more: the guest can
+        # answer within the same read as the command's echo, and no further
+        # output follows a reply that ends the wait.
         end = time.time() + timeout
-        while time.time() < end:
-            ready, _, _ = select.select([self.master], [], [], 0.2)
-            if ready:
-                try:
-                    chunk = os.read(self.master, 65536)
-                except OSError:
-                    break
-                if not chunk:
-                    break
-                self.buf += chunk
-                if re.search(pattern, self.text()):
-                    return True
-        return False
+        while True:
+            if re.search(pattern, self.text()):
+                return True
+            remaining = end - time.time()
+            if remaining <= 0:
+                return False
+            ready, _, _ = select.select([self.master], [], [], min(0.2, remaining))
+            if not ready:
+                continue
+            try:
+                chunk = os.read(self.master, 65536)
+            except OSError:
+                return False
+            if not chunk:
+                return False
+            self.buf += chunk
 
     def text(self):
         return self.buf.decode(errors="replace")
