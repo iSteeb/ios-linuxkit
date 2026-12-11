@@ -2,6 +2,7 @@
 #define TLB_H
 
 #include <string.h>
+#include <stdatomic.h>
 #include "emu/mmu.h"
 #include "debug.h"
 
@@ -46,6 +47,13 @@ struct tlb {
 #ifdef GUEST_ARM64
     struct mmu *attached;
     struct list tlbs_link;
+    // 1 while this thread executes guest code under the address-space lock's
+    // reader side without holding it (kernel/task.c). A writer or the jetsam
+    // collector of that address space waits for it and, to bring the thread
+    // back at its next block transition, sets its poke byte through the
+    // pointer below, which the chain exits already watch for signals.
+    _Atomic uint32_t executing;
+    bool *poked_ptr;
 #endif
 };
 

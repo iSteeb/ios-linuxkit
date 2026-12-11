@@ -42,8 +42,10 @@ void *__wrap_malloc(size_t size) {
 }
 static void assert_unlocked(void) {
     struct asbestos *jit = current->mem->mmu.asbestos;
-    assert(write_wrtrylock(&jit->jetsam_lock));
-    write_wrunlock(&jit->jetsam_lock);
+    // The dispatcher holds no lock across a return; a collector, if one ran,
+    // left no request behind (WRLOCK_COLLECTING, see wrlock_t).
+    assert((atomic_load_explicit(&container_of(jit->mmu, struct mem, mmu)->lock.stop,
+                                 memory_order_acquire) & WRLOCK_COLLECTING) == 0);
     assert(pthread_mutex_trylock(&jit->lock.m) == 0);
     pthread_mutex_unlock(&jit->lock.m);
 }

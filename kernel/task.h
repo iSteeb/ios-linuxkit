@@ -212,9 +212,6 @@ struct tgroup {
 
     dword_t personality;
 
-    // Monotonically increasing syscall counter for deadlock detection.
-    atomic_uint syscall_count;
-
     // Timestamp of last real progress (non-blocking syscall completion).
     // Updated atomically. Used by futex/poll safety valves to detect
     // process-wide hangs where all threads are idle.

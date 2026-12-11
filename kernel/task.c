@@ -10,6 +10,7 @@
 #include "emu/tlb.h"
 #include "platform/platform.h"
 #include "fs/fd.h"
+#include "asbestos/asbestos.h"
 
 __thread struct task *current;
 
@@ -174,10 +175,124 @@ void task_destroy(struct task *task) {
     }
 }
 
+#ifdef GUEST_ARM64
+// The execution TLB stays listed on its address space for as long as the
+// thread runs it (see tlb_attach), so re-entry and shootdowns take no lock on
+// the kernel-transition path. The listing needs the mm to outlive the thread's
+// own reference: do_exit and exec release that before the cleanup handler
+// runs, so this thread holds one more from attach to detach.
+static __thread struct mm *execution_mm;
+
+static void execution_tlb_attach(struct tlb *tlb, struct mm *mm) {
+    if (mm == execution_mm) {
+        tlb_attach(tlb, &mm->mem.mmu);
+        return;
+    }
+    mm_retain(mm);
+    struct mm *previous = execution_mm;
+    execution_mm = mm;
+    // Counts the threads that may execute this address space (see struct asbestos).
+    __atomic_add_fetch(&mm->mem.mmu.asbestos->active_threads, 1, __ATOMIC_RELAXED);
+    tlb_attach(tlb, &mm->mem.mmu);
+    if (previous != NULL) {
+        __atomic_sub_fetch(&previous->mem.mmu.asbestos->active_threads, 1, __ATOMIC_RELAXED);
+        mm_release(previous);
+    }
+}
+
+// The TLB this thread executes guest code with, while it does; NULL in the kernel.
+static __thread struct tlb *execution_tlb;
+
+struct tlb *current_execution_tlb(void) {
+    return execution_tlb;
+}
+
+bool execution_in_progress(void) {
+    return execution_tlb != NULL;
+}
+
+static uint64_t monotonic_ns(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (uint64_t)now.tv_sec * 1000000000ull + (uint64_t)now.tv_nsec;
+}
+
+// Take the executing flag, the reader side of the address-space lock for
+// executing guest code (see wrlock_t in util/sync.h): the flag first, then a
+// full fence, then the stop word. A writer or collector that announced before
+// the word was read is seen here and the thread waits; one that announced
+// after sees the flag and waits for it. A collector, or a writer that holds
+// the lock, is waited for without term. A waiting writer gets the reader's
+// lease; once it is spent the thread returns with the flag set while only
+// writers wait: they see the flag, and the chain exits bring the thread back
+// at its next transition.
+static void execution_take_flag(struct tlb *tlb, wrlock_t *lock) {
+    bool spent = false;
+    for (;;) {
+        atomic_store_explicit(&tlb->executing, 1, memory_order_relaxed);
+        atomic_thread_fence(memory_order_seq_cst);
+        unsigned stop = atomic_load_explicit(&lock->stop, memory_order_acquire);
+        if (stop == 0)
+            return;
+        if ((stop & (WRLOCK_COLLECTING | WRLOCK_HELD)) == 0 && spent)
+            return;
+        atomic_store_explicit(&tlb->executing, 0, memory_order_relaxed);
+
+        uint64_t start = 0, lease_end = 0;
+        bool granted = !spent && wrlock_reader_lease(&start, &lease_end);
+        for (;;) {
+            stop = atomic_load_explicit(&lock->stop, memory_order_acquire);
+            bool without_term = (stop & (WRLOCK_COLLECTING | WRLOCK_HELD)) == 0;
+            if (stop == 0 || (without_term && (!granted || monotonic_ns() >= lease_end)))
+                break;
+            sched_yield();
+        }
+        if (granted)
+            wrlock_reader_lease_end(start);
+        if (stop != 0)
+            spent = true;
+    }
+}
+
+static void execution_enter(struct tlb *tlb, struct mem *mem) {
+    execution_take_flag(tlb, &mem->lock);
+    // A writer that ran while this thread waited may have marked the TLB stale
+    // after tlb_attach cleared it. The stop word was read after that writer
+    // finished, so clearing it again is sound; tlb_refresh then sees its generation.
+    __atomic_store_n(&tlb->stale, 0, __ATOMIC_SEQ_CST);
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    execution_tlb = tlb;
+}
+
+void execution_suspend(void) {
+    if (execution_tlb != NULL)
+        atomic_store_explicit(&execution_tlb->executing, 0, memory_order_release);
+}
+
+// A writer of the address-space lock that came from a TLB miss of this
+// thread's own execution has released it and returns to the gadget that
+// faulted: take the flag back. A writer that ran meanwhile marked the TLB
+// stale, and its hits then go through the miss path, which re-translates.
+void execution_resume(wrlock_t *lock) {
+    if (execution_tlb != NULL)
+        execution_take_flag(execution_tlb, lock);
+}
+
+static void execution_leave(struct tlb *tlb) {
+    execution_tlb = NULL;
+    atomic_store_explicit(&tlb->executing, 0, memory_order_release);
+}
+#endif
+
 static void task_run_tlb_cleanup(void *arg) {
 #ifdef GUEST_ARM64
-    // Detach before freeing the TLB or releasing an orphaned thread's mm.
+    // Detach before freeing the TLB or releasing the mm it kept alive.
     tlb_detach((struct tlb *)arg);
+    if (execution_mm != NULL) {
+        __atomic_sub_fetch(&execution_mm->mem.mmu.asbestos->active_threads, 1, __ATOMIC_RELAXED);
+        mm_release(execution_mm);
+        execution_mm = NULL;
+    }
 #endif
     tlb_free((struct tlb *)arg);
     // [T-ish-mm-leak-refcount-handoff] If the do_exit_group safety valve
@@ -227,16 +342,21 @@ void task_run_current() {
             pthread_exit(NULL);
         }
         struct mem *mem = self->mem;
-        read_wrlock(&mem->lock);
 #ifdef GUEST_ARM64
-        tlb_attach(tlb, &mem->mmu);
+        execution_tlb_attach(tlb, container_of(mem, struct mm, mem));
+        // What a writer or the jetsam collector pokes to bring this thread back (emu/tlb.c).
+        tlb->poked_ptr = cpu->poked_ptr;
+        execution_enter(tlb, mem);
+#else
+        read_wrlock(&mem->lock);
 #endif
         tlb_refresh(tlb, &mem->mmu);
         int interrupt = cpu_run_to_interrupt(cpu, tlb);
 #ifdef GUEST_ARM64
-        tlb_detach(tlb);
-#endif
+        execution_leave(tlb);
+#else
         read_wrunlock(&mem->lock);
+#endif
         handle_interrupt(interrupt);
     }
 

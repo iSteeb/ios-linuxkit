@@ -617,6 +617,17 @@ void signal_delivery_stop(int sig, struct siginfo_ *info) {
 }
 
 void receive_signals() {
+    // Fast path: nothing queued for this task, no mask to restore and its group
+    // not stopped. These are the fields the slow path reads under locks that
+    // belong to the whole process, and every interrupt of every thread used to
+    // take them, which convoyed threads that make syscalls at once. A signal
+    // that arrives after the read pokes this task and a stop is seen at the
+    // next interrupt, so neither is lost.
+    if (!current->has_saved_mask
+            && __atomic_load_n(&current->pending, __ATOMIC_ACQUIRE) == 0
+            && !__atomic_load_n(&current->group->stopped, __ATOMIC_ACQUIRE))
+        return;
+
     lock(&current->group->lock);
     bool was_stopped = current->group->stopped;
     unlock(&current->group->lock);

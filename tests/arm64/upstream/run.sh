@@ -33,6 +33,9 @@ HOST_DEFS=(-DGUEST_ARM64=1 -DENGINE_ASBESTOS=1)
 if grep -q -- "-DISH_JIT=1" "$BUILD_DIR/compile_commands.json"; then HOST_DEFS+=(-DISH_JIT=1); fi
 libs=(-Wl,--start-group "$BUILD_DIR/libish.a" "$BUILD_DIR/libish_emu.a" "$BUILD_DIR/libfakefs.a" -Wl,--end-group -lrt -lm -ldl -lsqlite3)
 "$CC" -O2 -Wall -Wextra -Werror "${HOST_DEFS[@]}" -I"$PROJECT" -I"$BUILD_DIR" -pthread \
+    "$HERE/block-invalidate.c" "${libs[@]}" -o "$TMP/block-invalidate"
+check "$TMP/block-invalidate.log" 'block-invalidate-ok' "$TMP/block-invalidate"
+"$CC" -O2 -Wall -Wextra -Werror "${HOST_DEFS[@]}" -I"$PROJECT" -I"$BUILD_DIR" -pthread \
     "$HERE/proc-format.c" -Wl,--wrap=malloc -Wl,--wrap=vsnprintf "${libs[@]}" -o "$TMP/proc-format"
 check "$TMP/proc-format.log" 'proc-format-bounds-ok' "$TMP/proc-format"
 "$CC" -O2 -Wall -Wextra -Werror "${HOST_DEFS[@]}" -I"$PROJECT" -I"$BUILD_DIR" -pthread \
@@ -136,4 +139,4 @@ check "$TMP/guest-subms.log" ', 0 failed' "$ISH_BIN" -f "$ROOTFS" /tmp/upstream-
 for mode in sleep proc orphan; do
     check "$TMP/guest-lifecycle-$mode.log" "$(lifecycle_marker "$mode")" "$ISH_BIN" -f "$ROOTFS" /tmp/upstream-regress/lifecycle "$mode"
 done
-echo 'upstream-correctness-gate-ok: FMOV512; syscall52; timer/flags/signal; sleep/proc/orphan; subms; JIT OOM/crash context; failed-start rollback'
+echo 'upstream-correctness-gate-ok: block invalidate; FMOV512; syscall52; timer/flags/signal; sleep/proc/orphan; subms; JIT OOM/crash context; failed-start rollback'

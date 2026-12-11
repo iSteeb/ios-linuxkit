@@ -40,14 +40,25 @@ void tlb_refresh(struct tlb *tlb, struct mmu *mmu) {
 }
 
 #ifdef GUEST_ARM64
+// List the TLB on the mmu, unless it is listed already, so that a shootdown
+// (mmu_tlbs_stale) can mark it, then run the re-entry sequence: clear the
+// stale flag and fence before tlb_refresh reads the generation, so a change
+// that read misses marks this already-listed TLB stale again.
+//
+// A thread keeps its TLB listed for as long as it runs the address space
+// rather than listing it around every kernel transition: taking tlbs_lock
+// twice per transition convoyed the threads of one process whenever they
+// made syscalls at once. The caller keeps the mm alive until tlb_detach
+// (kernel/task.c).
 void tlb_attach(struct tlb *tlb, struct mmu *mmu) {
-    assert(tlb->attached == NULL);
-    lock(&mmu->tlbs_lock);
-    list_add(&mmu->tlbs, &tlb->tlbs_link);
-    tlb->attached = mmu;
-    unlock(&mmu->tlbs_lock);
-    // Clear before tlb_refresh reads changes: any change that read misses
-    // must subsequently mark this already-listed TLB stale again.
+    if (tlb->attached != mmu) {
+        if (tlb->attached != NULL)
+            tlb_detach(tlb);
+        lock(&mmu->tlbs_lock);
+        list_add(&mmu->tlbs, &tlb->tlbs_link);
+        tlb->attached = mmu;
+        unlock(&mmu->tlbs_lock);
+    }
     __atomic_store_n(&tlb->stale, 0, __ATOMIC_SEQ_CST);
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
 }
@@ -68,6 +79,55 @@ void mmu_tlbs_stale(struct mmu *mmu) {
     list_for_each_entry(&mmu->tlbs, tlb, tlbs_link)
         __atomic_store_n(&tlb->stale, TLB_STALE, __ATOMIC_SEQ_CST);
     unlock(&mmu->tlbs_lock);
+}
+
+// See wrlock_t (util/sync.h): a thread executing guest code carries its TLB's
+// executing flag instead of holding the address-space lock. The caller is in
+// the kernel, or in a TLB miss of its own execution, so its own TLB does not
+// count. The list changes only at attach and detach, hence the lock per scan.
+// Only an observation: the caller holds the pthread lock and must not wait.
+bool mmu_any_executing(struct mmu *mmu) {
+    struct tlb *own = current_execution_tlb();
+    bool any = false;
+    lock(&mmu->tlbs_lock);
+    struct tlb *tlb;
+    list_for_each_entry(&mmu->tlbs, tlb, tlbs_link) {
+        if (tlb != own && atomic_load_explicit(&tlb->executing, memory_order_acquire)) {
+            any = true;
+            break;
+        }
+    }
+    unlock(&mmu->tlbs_lock);
+    return any;
+}
+
+// Poke every other listed TLB that executes, so that its thread comes back at
+// its next block transition (the chain exits watch the poke byte on every
+// transition for signals, so this costs the fast path nothing), and say
+// whether any was executing.
+static bool poke_executing(struct mmu *mmu) {
+    struct tlb *own = current_execution_tlb();
+    bool any = false;
+    lock(&mmu->tlbs_lock);
+    struct tlb *tlb;
+    list_for_each_entry(&mmu->tlbs, tlb, tlbs_link) {
+        if (tlb == own)
+            continue;
+        if (atomic_load_explicit(&tlb->executing, memory_order_acquire)) {
+            any = true;
+            if (tlb->poked_ptr != NULL)
+                __atomic_store_n(tlb->poked_ptr, true, __ATOMIC_SEQ_CST);
+        }
+    }
+    unlock(&mmu->tlbs_lock);
+    return any;
+}
+
+void mmu_wait_executing(struct mmu *mmu) {
+    // A thread that starts executing after one pass has read the caller's stop
+    // word or is poked by the next.
+    while (poke_executing(mmu))
+        sched_yield();
 }
 #endif
 
@@ -177,7 +237,11 @@ __no_instrument void *tlb_handle_miss(struct tlb *tlb, addr_t addr, int type) {
         return NULL;
     }
 
-    tlb->dirty_page = TLB_PAGE(addr);
+    // A page is marked for a block-invalidation check at the next block
+    // boundary only when it was written (writes may modify code); a read miss,
+    // such as the fetch of the code itself, has nothing to drop.
+    if (type != MEM_READ)
+        tlb->dirty_page = TLB_PAGE(addr);
     if (!cacheable)
         return ptr + PGOFFSET(addr);
 

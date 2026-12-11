@@ -50,11 +50,13 @@ int main(void) {
     current->cpu.regs[1] = data + 16;
     current->cpu.regs[2] = 0xfedcba9876543210ULL;
     struct tlb *tlb = calloc(1, sizeof(*tlb)); assert(tlb);
+    // As task_run_current does: the thread holds no read lock across the run
+    // (it carries its TLB's executing flag, kernel/task.c), and the
+    // translation of a miss takes the address-space lock for itself
+    // (tlb_handle_miss), so mem_ptr's upgrade releases exactly that one.
     trigger = true;
-    read_wrlock(&current->mem->lock);
     tlb_refresh(tlb, &current->mem->mmu);
     int interrupt = cpu_run_to_interrupt(&current->cpu, tlb);
-    read_wrunlock(&current->mem->lock);
     assert(!trigger);
     assert(pthread_join(holder, NULL) == 0 && atomic_load(&done));
     if (interrupt != INT_BREAKPOINT)

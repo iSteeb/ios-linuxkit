@@ -7,6 +7,7 @@
 #include <assert.h>
 #include <setjmp.h>
 #include <errno.h>
+#include <sched.h>
 #include <time.h>
 #include <stdio.h>
 #include "misc.h"
@@ -108,12 +109,43 @@ void notify_once(cond_t *cond);
 // writers waiting a read lock will block.
 // on darwin pthread_rwlock_t is already like this, on linux you can configure
 // it to prefer writers. not worrying about anything else right now.
+//
+// Two kinds of reader. Kernel code takes the pthread rwlock for reading for
+// the duration of an access. A thread executing guest code does not touch it:
+// kernel/task.c sets the executing flag of the thread's TLB for the whole
+// return to the dispatcher instead, which costs no shared write per kernel
+// transition. `executors` names the mmu whose listed TLBs may carry the flag.
+//
+// `stop` is why such threads must come back to the kernel. One WRLOCK_WRITER
+// is counted per writer that wants the lock and does not hold it yet,
+// WRLOCK_HELD is set while a writer holds it and WRLOCK_COLLECTING while the
+// jetsam collector needs the dispatcher empty. A writer or the collector
+// brings executing threads back by poking them (mmu_wait_executing): the chain
+// exits watch the poke byte on every transition for signals already, so the
+// fast path carries no extra check. A waiting writer never queues on the
+// pthread rwlock, which would stop every reader at its next acquisition (a
+// collector waiting for threads to reach a safepoint then never saw them:
+// claude-cli startup deadlocked). It announces itself, waits until no TLB
+// executes, takes the lock and checks the flags again. Readers give it the
+// gaps between their critical sections: a kernel-side reader yields for a
+// lease (wrlock_reader_park) and an executing thread waits at its next
+// transition (execution_enter), for a lease that stays under a share of the
+// reader's time, so a writer that waits on other threads' guest progress
+// still sees it. The waits are in emu/tlb.c (mmu_wait_executing).
+// The writer count lives in bits 3 and up, so that one writer can subtract its own unit without touching another's (WRLOCK_HELD is cleared with a bit mask).
+#define WRLOCK_COLLECTING 1u
+#define WRLOCK_HELD 2u
+#define WRLOCK_WRITER 8u
 typedef struct {
     pthread_rwlock_t l;
     // 0: unlocked
     // -1: write-locked
     // >0: read-locked with this many readers
     atomic_int val;
+    // WRLOCK_COLLECTING | WRLOCK_HELD | one WRLOCK_WRITER per waiting writer
+    atomic_uint stop;
+    // the mmu whose listed TLBs execute under this lock without holding it
+    struct mmu *executors;
     const char *file;
     int line;
     int pid;
@@ -129,13 +161,51 @@ static inline void wrlock_init(wrlock_t *lock) {
     if (pthread_rwlock_init(&lock->l, pattr)) __builtin_trap();
     lock->val = lock->line = lock->pid = 0;
     lock->file = NULL;
+    atomic_init(&lock->stop, 0);
+    lock->executors = NULL;
 }
 
 extern int current_pid(void);
 static inline void wrlock_destroy(wrlock_t *lock) {
     if (pthread_rwlock_destroy(&lock->l) != 0) __builtin_trap();
 }
+
+// True while the calling thread executes guest code under its address-space
+// lock (kernel/task.c): its own TLB flag is what a writer waits for, so
+// yielding to the writer would only stall it.
+bool execution_in_progress(void);
+// The TLB the calling thread executes guest code with, NULL in the kernel.
+struct tlb;
+struct tlb *current_execution_tlb(void);
+// A writer of the address-space lock called from a TLB miss of the calling
+// thread's own execution (util/sync.h) drops the flag while it waits, or the
+// other writer would wait for this thread, and takes it back with the entry
+// handshake once the lock is released.
+void execution_suspend(void);
+void execution_resume(wrlock_t *lock);
+
+// A reader's lease for waiting on a writer: true, with the lease's end, while
+// the reader has kept at least a fifth of its time for its own progress over
+// the last 4 ms (see util/sync.c). The caller yields until the writer is gone
+// or the lease ends, then reports the wait with wrlock_reader_lease_end. Past
+// its share no lease is given, so a writer that waits for this thread's own
+// guest progress is not waited for forever.
+bool wrlock_reader_lease(uint64_t *start_ns, uint64_t *lease_end_ns);
+void wrlock_reader_lease_end(uint64_t start_ns);
+
+// A kernel-side reader gives waiting writers its gap; see wrlock_t.
+void wrlock_reader_park(wrlock_t *lock);
+
+// Whether any TLB listed on the mmu carries the executing flag, and wait
+// until none does; the calling thread's own TLB does not count.
+struct mmu;
+bool mmu_any_executing(struct mmu *mmu);
+void mmu_wait_executing(struct mmu *mmu);
+
 static inline void read_wrlock(wrlock_t *lock) {
+    if ((atomic_load_explicit(&lock->stop, memory_order_acquire) & WRLOCK_WRITER) != 0
+            && !execution_in_progress())
+        wrlock_reader_park(lock);
     if (pthread_rwlock_rdlock(&lock->l) != 0) __builtin_trap();
     assert(lock->val >= 0);
     lock->val++;
@@ -153,24 +223,41 @@ static inline void read_wrunlock(wrlock_t *lock) {
     lock->val--;
     if (pthread_rwlock_unlock(&lock->l) != 0) __builtin_trap();
 }
+// Queuing as a writer of a writer-preferring rwlock blocked every reader at
+// its next read_wrlock, and task_run_current is such a reader at every kernel
+// transition: a collector waiting for threads to reach a safepoint never saw
+// them (claude-cli startup deadlocked). So the writer announces itself and
+// tries instead; see wrlock_t. Never fall back to a blocking
+// pthread_rwlock_wrlock().
+#define WRLOCK_WRITER_YIELDS 200
 static inline void __write_wrlock(wrlock_t *lock, const char *file, int line) {
-    // Acquire the write lock without letting a *waiting* writer freeze out
-    // readers (which macOS's writer-preferring pthread_rwlock does). We spin
-    // on trywrlock instead of a blocking wrlock: while we're merely retrying
-    // (not queued as a waiter), concurrent readers can still take the lock.
-    //
-    // This is load-bearing for the JIT: task_run_current holds mem->lock as a
-    // READER for the duration of each JIT quantum and re-acquires it every
-    // ~1024 blocks. Under a blocking writer-preferring wrlock, one thread
-    // requesting the write lock (mmap/munmap/CoW, e.g. JSC's GC sweep) freezes
-    // EVERY other JIT thread at its next read_wrlock — and if the writer is
-    // itself waiting on those threads to reach a GC safepoint, the whole VM
-    // deadlocks (observed intermittently in claude-cli startup). Spinning
-    // keeps readers live so they can progress and release, letting the writer
-    // eventually win a trylock. Back off from 1us to a steady 100us sleep;
-    // never fall back to blocking pthread_rwlock_wrlock().
+    atomic_fetch_add_explicit(&lock->stop, WRLOCK_WRITER, memory_order_acq_rel);
+    if (lock->executors != NULL)
+        execution_suspend();
+    unsigned yields = 0;
     long pause_ns = 1000;
-    while (pthread_rwlock_trywrlock(&lock->l) != 0) {
+    for (;;) {
+        if (lock->executors != NULL)
+            mmu_wait_executing(lock->executors);
+        if (pthread_rwlock_trywrlock(&lock->l) == 0) {
+            if (lock->executors == NULL)
+                break;
+            // A thread whose lease for this writer ran out may have started
+            // executing since the wait. It sets its flag, then reads stop, so
+            // it reads WRLOCK_HELD here, or this check sees its flag.
+            atomic_fetch_or_explicit(&lock->stop, WRLOCK_HELD, memory_order_acq_rel);
+            atomic_thread_fence(memory_order_seq_cst);
+            if (mmu_any_executing(lock->executors)) {
+                atomic_fetch_and_explicit(&lock->stop, ~WRLOCK_HELD, memory_order_acq_rel);
+                if (pthread_rwlock_unlock(&lock->l) != 0) __builtin_trap();
+            } else {
+                break;
+            }
+        }
+        if (yields++ < WRLOCK_WRITER_YIELDS) {
+            sched_yield();
+            continue;
+        }
         const struct timespec pause = { .tv_sec = 0, .tv_nsec = pause_ns };
         nanosleep(&pause, NULL);
         if (pause_ns < 100000)
@@ -183,7 +270,10 @@ static inline void __write_wrlock(wrlock_t *lock, const char *file, int line) {
     lock->pid = current_pid();
 }
 #define write_wrlock(lock) __write_wrlock(lock, __FILE__, __LINE__)
+// A lock with executing readers cannot be taken without waiting for them.
 static inline bool write_wrtrylock(wrlock_t *lock) {
+    if (lock->executors != NULL)
+        return false;
     int err = pthread_rwlock_trywrlock(&lock->l);
     if (err == EBUSY) return false;
     if (err != 0) __builtin_trap();
@@ -196,6 +286,11 @@ static inline void write_wrunlock(wrlock_t *lock) {
     lock->val = lock->line = lock->pid = 0;
     lock->file = NULL;
     if (pthread_rwlock_unlock(&lock->l) != 0) __builtin_trap();
+    // Last, released: a reader that then reads stop without its bits sees the whole section.
+    atomic_fetch_sub_explicit(&lock->stop, WRLOCK_WRITER, memory_order_acq_rel);
+    atomic_fetch_and_explicit(&lock->stop, ~WRLOCK_HELD, memory_order_acq_rel);
+    if (lock->executors != NULL)
+        execution_resume(lock);
 }
 
 extern __thread sigjmp_buf unwind_buf;

@@ -223,12 +223,10 @@ void handle_interrupt(int interrupt) {
         // leader is reaped, task_destroy() does memset(task, 0, ...) which
         // zeroes our (thread-local) `current` struct, so both `current->group`
         // and `current->exiting` read back as 0/NULL. The post-syscall
-        // bookkeeping below dereferences current->group unconditionally; with a
-        // zeroed group that computes &((tgroup*)0)->syscall_count == 0x4fc and
-        // the atomic_fetch_add faults (the reported EXC_BAD_ACCESS at 0x4fc on a
-        // backgrounded guest thread). task_run_current()'s top-of-loop guard
-        // already handles this, but only on the NEXT iteration — we must not
-        // touch group before we get back there.
+        // bookkeeping below dereferences current->group for doing_group_exit;
+        // with a zeroed group that read is a harmless false and no address far
+        // into the struct is touched any more (the group syscall counter that
+        // used to live at 0x4fc is gone: see syscall_count below).
         //
         // Bail the SAME way task_run_current() does for a destroyed/leaked task:
         // pthread_exit() straight out, letting task_run_current()'s
@@ -248,14 +246,18 @@ void handle_interrupt(int interrupt) {
             pthread_exit(NULL);
         }
         // Update deadlock detection state. The counter still counts every
-        // syscall, but the progress *timestamp* — read only by the 60 s poll
-        // safety valve — is refreshed at most once every 64 syscalls so hot
-        // loops don't pay a host clock_gettime per syscall. A group must
+        // syscall of this thread, but the progress *timestamp* — read only by the
+        // 60 s poll safety valve — is refreshed at most once every 64 syscalls so
+        // hot loops don't pay a host clock_gettime per syscall. A group must
         // average ≥ 64 non-blocking syscalls per minute to keep the valve
         // suppressed; anything sparser is functionally idle, which is the
         // state the valve exists to reap. Fast clock_gettime/gettimeofday
         // paths already recorded their timestamp from the value returned.
-        unsigned long prev_syscalls = atomic_fetch_add(&current->group->syscall_count, 1);
+        // The count is per thread: nothing reads a group total, and a counter
+        // shared by every thread of a process was a contended cache line on
+        // every syscall.
+        static __thread unsigned long syscall_count;
+        unsigned long prev_syscalls = syscall_count++;
         // Update last_unblocked_ns for non-blocking syscalls only.
         // Blocking calls (futex, epoll, ppoll, waitid, nanosleep) that
         // return and retry should NOT refresh the timestamp, as they
@@ -751,10 +753,14 @@ void handle_interrupt(int interrupt) {
 
     receive_signals();
     struct tgroup *group = current->group;
-    lock(&group->lock);
-    while (group->stopped)
-        wait_for_ignore_signals(&group->stopped_cond, &group->lock, NULL);
-    unlock(&group->lock);
+    // The lock belongs to the whole process; take it only for a real stop. A
+    // stop that begins after the read is seen at the next interrupt.
+    if (__atomic_load_n(&group->stopped, __ATOMIC_ACQUIRE)) {
+        lock(&group->lock);
+        while (group->stopped)
+            wait_for_ignore_signals(&group->stopped_cond, &group->lock, NULL);
+        unlock(&group->lock);
+    }
 }
 
 void dump_maps(void) {

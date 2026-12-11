@@ -27,17 +27,6 @@ static struct mmu_ops mem_mmu_ops;
 #include "kernel/memory_policy.h"
 #include "emu/tlb.h"
 
-static void reacquire_read_after_failed_jit_upgrade(wrlock_t *lock) {
-    // glibc rwlocks are writer-preferred in util/sync.h. If a JIT thread
-    // releases its read lock, fails trywrlock, then blocks in rdlock while a
-    // non-JIT fault handler is queued for write, both sides can deadlock. Spin
-    // with tryrdlock instead so the queued writer can acquire and release.
-    while (!read_wrtrylock(lock))
-        sched_yield();
-}
-
-
-
 // ============================================================
 // ARM64: 4-level page table for 48-bit address space
 // ============================================================
@@ -55,6 +44,8 @@ void mem_init(struct mem *mem) {
     list_init(&mem->mmu.tlbs);
 #endif
     wrlock_init(&mem->lock);
+    // Threads execute under this lock's reader side through their listed TLBs (util/sync.h).
+    mem->lock.executors = &mem->mmu;
     lock_init(&mem->cow_lock);
 }
 
@@ -847,17 +838,10 @@ void *mem_ptr(struct mem *mem, addr_t addr, int type) {
         remapped = true;
 #endif
         read_wrunlock(&mem->lock);
-        if (in_jit) {
-            if (!write_wrtrylock(&mem->lock)) {
-                // Can't get write lock — other threads hold/read-wait on this
-                // writer-preferred rwlock. Re-acquire read without blocking a
-                // queued writer, then return NULL for GPF retry outside JIT.
-                reacquire_read_after_failed_jit_upgrade(&mem->lock);
-                return NULL;
-            }
-        } else {
-            write_wrlock(&mem->lock);
-        }
+        // A TLB miss of this thread's own execution may come here with the
+        // executing flag set. A writer waits for the other threads' flags, which
+        // clear at their next transition, so taking the lock is safe in both cases.
+        write_wrlock(&mem->lock);
         // Re-check after acquiring write lock (another thread may have grown it)
         entry = mem_pt(mem, page);
         if (entry != NULL) {
@@ -894,14 +878,7 @@ check_reservation: ;
         remapped = true;
 #endif
         read_wrunlock(&mem->lock);
-        if (in_jit) {
-            if (!write_wrtrylock(&mem->lock)) {
-                reacquire_read_after_failed_jit_upgrade(&mem->lock);
-                return NULL;
-            }
-        } else {
-            write_wrlock(&mem->lock);
-        }
+        write_wrlock(&mem->lock);
         entry = mem_pt(mem, page);
         // Never retain a reservation pointer across an unlocked interval.
         res = mem_find_reservation(mem, page);
@@ -985,7 +962,16 @@ static void *mem_mmu_translate(struct mmu *mmu, addr_t addr, int type) {
     // Use mem_ptr instead of mem_ptr_nofault to properly handle:
     // 1. Copy-on-write (COW) pages - need to copy before write
     // 2. Growing stack pages (P_GROWSDOWN)
-    return mem_ptr(container_of(mmu, struct mem, mmu), addr, type);
+    // mem_ptr takes the address-space lock for reading from its caller and
+    // returns with it held. Its callers here are the TLB miss paths of an
+    // executing thread, which no longer holds the lock across its quantum
+    // (execution_enter, kernel/task.c): take it for the translation. The
+    // thread's executing flag keeps writers out of the page after it.
+    struct mem *mem = container_of(mmu, struct mem, mmu);
+    read_wrlock(&mem->lock);
+    void *ptr = mem_ptr(mem, addr, type);
+    read_wrunlock(&mem->lock);
+    return ptr;
 }
 
 static void *mem_mmu_translate_write_nofault(struct mmu *mmu, addr_t addr) {

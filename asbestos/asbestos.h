@@ -8,6 +8,10 @@
 #define FIBER_INITIAL_HASH_SIZE (1 << 10)
 #define FIBER_CACHE_SIZE (1 << 12)  // 4096 entries
 #define FIBER_PAGE_HASH_SIZE (1 << 10)
+// Pages that have ever held a block, kept apart from the buckets above so
+// that a store or a miss on any other page costs a block boundary no lock:
+// an open-addressed set of page + 1, 0 meaning empty, never removed.
+#define FIBER_PAGE_KEYS (1 << 18)
 
 // Keep insertion, resize and lookup on the same bucket mapping. ARM64 PCs
 // are four-byte aligned; raw address modulo a power-of-two table leaves
@@ -39,13 +43,20 @@ struct asbestos {
         struct list blocks[2];
     } *page_hash;
 
+    // See FIBER_PAGE_KEYS; written under lock, read without it. Once the set
+    // is full every page counts as one that holds code.
+    _Atomic page_t *page_keys;
+    bool page_keys_full;
+
     // Incremented on every block invalidation; used to invalidate persistent
     // per-thread block caches (which may hold pointers to jetsam'd blocks).
     // Atomic because readers check it without asbestos->lock in the hot JIT path.
     _Atomic unsigned invalidate_gen;
 
-    // Number of threads currently inside cpu_run_to_interrupt.
-    // When 1, we can skip jetsam_lock (no other thread to synchronize with).
+    // Number of threads whose execution TLB is listed on this address space,
+    // so that may execute its code; kernel/task.c keeps it at attach and
+    // detach. fiber_prechain_incoming_same_page mutates blocks that another
+    // thread may be executing, so it runs for a single thread only.
     unsigned active_threads;
 
     // === RCU-like Optimization ===
@@ -58,8 +69,12 @@ struct asbestos {
     // becomes non-empty. Threads check this to know when cleanup is needed.
     _Atomic unsigned jetsam_gen;
 
+    // True while the jetsam list holds blocks to free. Every return from guest
+    // execution reads it without the lock, so that path takes the lock, which
+    // belongs to the whole address space, only when there is something to free.
+    _Atomic bool jetsam_nonempty;
+
     lock_t lock;
-    wrlock_t jetsam_lock;
 #ifdef ISH_JIT
     void *jit_ctxs;
 #endif
@@ -126,6 +141,8 @@ void asbestos_free(struct asbestos *asbestos);
 // mem_changed.
 void asbestos_invalidate_range(struct asbestos *asbestos, page_t start, page_t end);
 void asbestos_invalidate_page(struct asbestos *asbestos, page_t page);
+// Under asbestos->lock, before the first block of the page is linked.
+void asbestos_page_note_code(struct asbestos *asbestos, page_t page);
 void asbestos_invalidate_all(struct asbestos *asbestos);
 
 #endif

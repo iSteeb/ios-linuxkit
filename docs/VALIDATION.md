@@ -60,6 +60,7 @@ This builds release and debug variants. Treat compiler errors, assembler errors 
 | CLI corner cases | `make test-arm64-cli-corner-smoke` | TUI, DNS, HTTPS, Git, Docker probes and command-line packages. |
 | CLI terminal resize | `make test-console-resize` | Host pty resize reaches the guest as `SIGWINCH` with the new size (needs a host `/bin/bash`). |
 | Process-group signals | `make test-process-groups` | Group kills reach forked, vforked, exec'd and setpgid-rejoined children of a session leader (needs a host `/bin/bash`). |
+| Address-space write-lock starvation | `make test-writer-starvation` | A 1 MiB map, touch and unmap and a second `pthread_create` take the address-space write lock while a sibling thread executes guest code; both must finish within `LIMIT_US` (default 50000) with the sibling still running. Builds the static-musl fixture with zig cc. |
 | npm CLI packages | `make test-arm64-npm-cli-runtime-coverage` | Moving npm CLI install and startup paths. |
 | Multi-manager CLI packages | `make test-arm64-cli-package-runtime-coverage` | npm, Bun and pip lanes selected by `CLI_PACKAGE_MANAGERS`. |
 | Internal continue | `make test-arm64-internal-continue-fixtures` | Opt-in executor path and first-call-site fixtures. |

@@ -9,6 +9,9 @@ NINJA ?= ninja
 unexport NINJA
 BUN ?= bun
 CC ?= clang
+# zig cc builds the static-musl guest fixtures (host glibc cannot create guest
+# threads); the fallback is the mise-managed zig, as tests/arm64/crypto-vector/run.sh uses.
+ZIGCC ?= $(shell zig version >/dev/null 2>&1 && echo 'zig cc' || echo 'mise x zig@0.14.1 -- zig cc')
 
 RELEASE_BUILD_DIR ?= build-arm64-linux
 DEBUG_BUILD_DIR ?= build-arm64-linux-debug
@@ -119,6 +122,14 @@ test-process-groups: build-arm64-linux
 	$(CC) -O1 -o "$(RELEASE_BUILD_DIR)/process-group-signals" tests/host/process-group-signals.c
 	ISH_BIN="$(abspath $(RELEASE_BUILD_DIR))/ish" FIXTURE_BIN="$(abspath $(RELEASE_BUILD_DIR))/process-group-signals" \
 	    python3 tests/host/process-group-signals.py
+
+# CLI: mmap/munmap and a second pthread_create take the address-space write lock
+# while a sibling thread executes guest code; they must not wait for it to finish.
+.PHONY: test-writer-starvation
+test-writer-starvation: build-arm64-linux
+	$(ZIGCC) -target aarch64-linux-musl -static -O2 -pthread -o "$(RELEASE_BUILD_DIR)/writer-starvation" tests/host/writer-starvation.c
+	ISH_BIN="$(abspath $(RELEASE_BUILD_DIR))/ish" FIXTURE_BIN="$(abspath $(RELEASE_BUILD_DIR))/writer-starvation" \
+	    python3 tests/host/writer-starvation.py
 
 .PHONY: test-aot-kit test-xcode-gadget-guard test-darwin-feature-macros
 test-darwin-feature-macros:
