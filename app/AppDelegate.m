@@ -31,10 +31,16 @@
 #include "fs/dyndev.h"
 #include "fs/devices.h"
 #include "fs/path.h"
+#include "fs/hostfs.h"
 #if !ISH_LINUX && defined(GUEST_ARM64)
 #include "DebugServer.h"
 #endif
 #include "kernel/native_offload.h"
+#if !ISH_LINUX
+// Suspension quiesce, see fs/fake.h.
+int fakefs_freeze(void);
+void fakefs_thaw(void);
+#endif
 #ifdef ISH_AOT_BOOTSTRAP
 #include "asbestos/guest-arm64/jit.h"
 #include "platform/native_fault.h"
@@ -51,6 +57,8 @@ extern void native_builtins_init(void);
 
 @property BOOL exiting;
 @property SCNetworkReachabilityRef reachability;
+@property BOOL linuxFrozen;
+@property (strong) NSMutableArray<void (^)(void)> *blocksWaitingForLinuxResume;
 #if !ISH_LINUX
 @property (strong) dispatch_source_t memoryDiagnostics;
 #endif
@@ -93,8 +101,15 @@ void ReportPanic(const char *message) {
 #endif
 
 static int bootError;
+static BOOL kernelBooted;
 
 @implementation AppDelegate
+
+- (instancetype)init {
+    if ((self = [super init]))
+        _blocksWaitingForLinuxResume = [NSMutableArray new];
+    return self;
+}
 
 - (int)boot {
 #if !ISH_LINUX
@@ -153,7 +168,14 @@ static int bootError;
 #endif
     NSURL *root = [Roots.instance rootUrl:Roots.instance.defaultRoot];
 
-    int err = mount_root(&fakefs, [root URLByAppendingPathComponent:@"data"].fileSystemRepresentation);
+    // A filesystem is its own tree with its Linux metadata on the files; one
+    // that could not be converted still has its database beside the tree.
+    const struct fs_ops *rootfs = &hostfs;
+    if ([Roots.instance rootIsLegacyFakefs:root]) {
+        rootfs = &fakefs;
+        root = [root URLByAppendingPathComponent:@"data"];
+    }
+    int err = mount_root(rootfs, root.fileSystemRepresentation);
     if (err < 0)
         return err;
 
@@ -326,7 +348,16 @@ void SyncHostname(void) {
         [resolvConf appendString:@"nameserver 1.1.1.1\n"];
     }
     
-    current = pid_get_task(1);
+    struct task *init = pid_get_task(1);
+    if (init == NULL) {
+        // No Linux system to configure: iOS relaunches the app in the
+        // background (the kernel boots when a foreground scene connects),
+        // recovery mode never boots it, and a failed boot leaves no init.
+        // Boot writes resolv.conf itself once the kernel is up.
+        NSLog(@"[DNS] Linux is not running, resolv.conf left as it is");
+        return;
+    }
+    current = init;
     struct fd *fd = generic_open("/etc/resolv.conf", O_WRONLY_ | O_CREAT_ | O_TRUNC_, 0666);
     if (!IS_ERR(fd)) {
         fd->ops->write(fd, resolvConf.UTF8String, [resolvConf lengthOfBytesUsingEncoding:NSUTF8StringEncoding]);
@@ -339,6 +370,10 @@ void SyncHostname(void) {
     return bootError;
 }
 
++ (BOOL)kernelIsBooted {
+    return kernelBooted;
+}
+
 + (void)bootIfNeeded {
     // Idempotent: the kernel is booted exactly once per process, on the main
     // thread (the default-root import requires it; see -boot). Called at
@@ -347,6 +382,7 @@ void SyncHostname(void) {
     dispatch_once(&once, ^{
         AppDelegate *delegate = (AppDelegate *) UIApplication.sharedApplication.delegate;
         bootError = [delegate boot];
+        kernelBooted = bootError >= 0;
         if (bootError < 0)
             NSLog(@"boot failed with code %d", bootError);
         else
@@ -386,7 +422,11 @@ void SyncHostname(void) {
 
 void NetworkReachabilityCallback(SCNetworkReachabilityRef target, SCNetworkReachabilityFlags flags, void *info) {
     AppDelegate *self = (__bridge AppDelegate *) info;
-    [self configureDns];
+    // The filesystem may be frozen for suspension; the update then waits for
+    // the foreground.
+    [AppDelegate runWhenLinuxResumes:^{
+        [self configureDns];
+    }];
 }
 
 - (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)launchOptions {
@@ -497,7 +537,67 @@ void NetworkReachabilityCallback(SCNetworkReachabilityRef target, SCNetworkReach
         NSLog(@"APP_SHUTDOWN: exiting after background transition");
         exit(0);
     }
+#if !ISH_LINUX
+    [self allScenesDidEnterBackground];
+#endif
 }
+
+- (void)applicationWillEnterForeground:(UIApplication *)application {
+#if !ISH_LINUX
+    [self resumeLinuxFromSuspension];
+#endif
+}
+
+#if !ISH_LINUX
+// iOS kills an app it has to suspend while it holds an SQLite database lock
+// (RUNNINGBOARD 0xdead10cc), taking the whole Linux system with it. Every
+// write in the filesystem is such a lock, so they are held finished before
+// the app can be suspended, and released when it comes back. The scene
+// callbacks are the ones UIKit delivers (the app has the scene lifecycle);
+// the app delegate's is kept for a launch straight into the background.
+- (void)allScenesDidEnterBackground {
+    // With several windows (iPad), Linux keeps running while one is on screen.
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if (scene.activationState == UISceneActivationStateForegroundActive)
+            return;
+    }
+    // While the Location Diary is tracking, iOS keeps the app running in the
+    // background and there is nothing to prepare for.
+    if (![AppDelegate kernelIsBooted] || LocationDiaryManager.shared.isTracking)
+        return;
+    [self freezeLinuxForSuspension];
+}
+
+- (void)freezeLinuxForSuspension {
+    if (self.linuxFrozen)
+        return;
+    int err = fakefs_freeze();
+    if (err < 0)
+        NSLog(@"Linux filesystem could not be frozen for suspension: error %d", err);
+    // 1: no SQLite-backed filesystem is mounted, so there is nothing to hold.
+    self.linuxFrozen = err == 0;
+}
+
+- (void)resumeLinuxFromSuspension {
+    if (!self.linuxFrozen)
+        return;
+    fakefs_thaw();
+    self.linuxFrozen = NO;
+    NSArray<void (^)(void)> *blocks = [self.blocksWaitingForLinuxResume copy];
+    [self.blocksWaitingForLinuxResume removeAllObjects];
+    for (void (^block)(void) in blocks)
+        block();
+}
+
++ (void)runWhenLinuxResumes:(void (^)(void))block {
+    AppDelegate *delegate = (AppDelegate *) UIApplication.sharedApplication.delegate;
+    if (!delegate.linuxFrozen) {
+        block();
+        return;
+    }
+    [delegate.blocksWaitingForLinuxResume addObject:[block copy]];
+}
+#endif
 
 - (void)applicationDidReceiveMemoryWarning:(UIApplication *)application {
 #if !ISH_LINUX

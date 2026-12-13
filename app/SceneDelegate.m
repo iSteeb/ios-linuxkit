@@ -58,7 +58,18 @@ static NSString *const TerminalUUID = @"TerminalUUID";
     return activity;
 }
 
+- (void)sceneWillEnterForeground:(UIScene *)scene {
+    // Before any other foreground callback can touch the filesystem.
+    [(AppDelegate *) UIApplication.sharedApplication.delegate resumeLinuxFromSuspension];
+}
+
+- (void)sceneDidEnterBackground:(UIScene *)scene {
+    [(AppDelegate *) UIApplication.sharedApplication.delegate allScenesDidEnterBackground];
+}
+
 - (void)sceneDidBecomeActive:(UIScene *)scene {
+    // Active means not suspended, whatever path led here.
+    [(AppDelegate *) UIApplication.sharedApplication.delegate resumeLinuxFromSuspension];
     TerminalViewController *terminalViewController = (TerminalViewController *) self.window.rootViewController;;
     currentTerminalViewController = terminalViewController;
 }

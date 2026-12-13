@@ -45,6 +45,10 @@
 - (void)viewDidLoad {
     [super viewDidLoad];
     [self _updateUI];
+    // Filesystems live in Documents, which the Files app shows under
+    // "On My iPhone": there is nothing left to copy out.
+    self.exportContainerCell.textLabel.text = @"Filesystems are in the Files app";
+    self.exportContainerCell.selectionStyle = UITableViewCellSelectionStyleNone;
     if (self.recoveryMode) {
         self.includeDebugPanel = YES;
         self.navigationItem.title = @"Recovery Mode";
@@ -112,13 +116,7 @@
         [self.navigationController pushViewController:[[LocationDiaryViewController alloc] initWithStyle:UITableViewStyleInsetGrouped]
                                          animated:YES];
     } else if (cell == self.exportContainerCell) {
-        // copy the files to the app container so they can be extracted from iTunes file sharing
-        NSURL *container = ContainerURL();
-        NSURL *documents = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask][0];
-        [NSFileManager.defaultManager removeItemAtURL:[documents URLByAppendingPathComponent:@"roots copy"] error:nil];
-        [NSFileManager.defaultManager copyItemAtURL:[container URLByAppendingPathComponent:@"roots"]
-                                              toURL:[documents URLByAppendingPathComponent:@"roots copy"]
-                                              error:nil];
+        // The filesystems are in Documents, where the Files app shows them.
     } else if (cell == self.resetMountsCell) {
 #if !ISH_LINUX
         iosfs_clear_all_bookmarks();

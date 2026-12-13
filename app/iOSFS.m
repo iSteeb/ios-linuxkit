@@ -14,6 +14,8 @@
 #include "kernel/errno.h"
 #include "fs/path.h"
 #include "fs/real.h"
+#include "fs/hostfs.h"
+
 
 int fakefs_bind_mount(const char *linux_path, const char *host_path, bool read_only);
 int fakefs_bind_unmount(const char *linux_path);
@@ -178,10 +180,47 @@ static NSString *unique_external_folder_name(NSString *baseName) {
     }
     return candidate;
 }
+// The URL iosfs_mount is to use for the mount being made, instead of asking
+// for one: an external folder whose bookmark the caller has already resolved.
+static NSURL *pending_mount_url;
+
+// hostfs roots: the folder is a filesystem of its own over a directory of the
+// root. (fakefs roots keep to the symlink below, which the kernel follows for
+// them.)
+static int mount_external_folder(NSString *mountPoint, NSURL *url) {
+    const char *point = mountPoint.fileSystemRepresentation;
+    int err = hostfs_mkdir_p(point);
+    if (err < 0)
+        return err;
+    pending_mount_url = url;
+    lock(&mounts_lock);
+    err = do_mount(&iosfs, point, point, "", 0);
+    unlock(&mounts_lock);
+    pending_mount_url = nil;
+    return err;
+}
+
+static int unmount_external_folder(NSString *mountPoint) {
+    lock(&mounts_lock);
+    int err = do_umount(mountPoint.fileSystemRepresentation);
+    unlock(&mounts_lock);
+    return err;
+}
+
 static int bind_external_folder_mount(NSString *name, NSURL *url) {
     NSString *mountPoint = mount_point_for_external_folder_name(name);
+    if (hostfs_is_root())
+        return mount_external_folder(mountPoint, url);
     return fakefs_bind_mount(mountPoint.fileSystemRepresentation, url.path.fileSystemRepresentation, false);
 }
+
+static int unbind_external_folder_mount(NSString *name) {
+    NSString *mountPoint = mount_point_for_external_folder_name(name);
+    if (hostfs_is_root())
+        return unmount_external_folder(mountPoint);
+    return fakefs_bind_unmount(mountPoint.fileSystemRepresentation);
+}
+
 static void apply_external_folder_mounts(void) {
     ensure_external_folder_mounts_loaded();
 
@@ -256,7 +295,7 @@ void iosfs_clear_all_bookmarks(void) {
     sync_bookmarks();
     ensure_external_folder_mounts_loaded();
     for (NSString *name in external_folder_mounts.allKeys.copy) {
-        fakefs_bind_unmount(mount_point_for_external_folder_name(name).fileSystemRepresentation);
+        unbind_external_folder_mount(name);
         [external_folder_mount_urls[name] stopAccessingSecurityScopedResource];
     }
     [external_folder_mounts removeAllObjects];
@@ -327,7 +366,7 @@ BOOL iosfs_add_external_folder_mount_url(NSURL *url, NSError **error) {
 void iosfs_remove_external_folder_mount(NSString *name) {
     ensure_external_folder_mounts_loaded();
 
-    fakefs_bind_unmount(mount_point_for_external_folder_name(name).fileSystemRepresentation);
+    unbind_external_folder_mount(name);
     [external_folder_mount_urls[name] stopAccessingSecurityScopedResource];
     [external_folder_mount_urls removeObjectForKey:name];
     [external_folder_mounts removeObjectForKey:name];
@@ -348,6 +387,12 @@ static int iosfs_mount(struct mount *mount) {
         }
     }
 
+    BOOL external = NO;
+    if (url == nil && pending_mount_url != nil) {
+        url = pending_mount_url;
+        external = YES;
+    }
+
     if (url == nil) {
         DirectoryPicker *picker = [DirectoryPicker new];
         int err = [picker askForURL:&url];
@@ -366,7 +411,8 @@ static int iosfs_mount(struct mount *mount) {
         mount->fs = &iosfs_unsafe;
     }
 
-    if (!mount_from_bookmarks) {
+    // An external folder keeps its bookmark in external_folder_mounts.
+    if (!mount_from_bookmarks && !external) {
         NSData *bookmark = [url bookmarkDataWithOptions:0 includingResourceValuesForKeys:nil relativeToURL:nil error:nil];
         NSString *path = [NSString stringWithCString:mount->point encoding:BOOKMARK_PATH_ENCODING];
         if (bookmark != nil) {

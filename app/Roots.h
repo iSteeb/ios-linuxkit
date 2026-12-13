@@ -28,6 +28,9 @@ NS_ASSUME_NONNULL_BEGIN
 // init) and shows this error instead.
 @property (readonly, nullable) NSError *importError;
 - (NSURL *)rootUrl:(NSString *)name;
+// YES for a filesystem still read by fakefs: it could not be converted to keep
+// its Linux metadata on its files.
+- (BOOL)rootIsLegacyFakefs:(NSURL *)root;
 - (BOOL)importRootFromArchive:(NSURL *)archive name:(NSString *)name error:(NSError **)error progressReporter:(id<ProgressReporter> _Nullable)progress;
 - (BOOL)exportRootNamed:(NSString *)name toArchive:(NSURL *)archive error:(NSError **)error progressReporter:(id<ProgressReporter> _Nullable)progress;
 - (BOOL)destroyRootNamed:(NSString *)name error:(NSError **)error;
