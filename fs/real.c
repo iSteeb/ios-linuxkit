@@ -28,7 +28,7 @@
 
 int realfs_getpath(struct fd *fd, char *buf);
 
-static int open_flags_real_from_fake(int flags) {
+int realfs_open_flags(int flags) {
     int real_flags = 0;
     if (flags & O_RDONLY_) real_flags |= O_RDONLY;
     if (flags & O_WRONLY_) real_flags |= O_WRONLY;
@@ -86,7 +86,7 @@ static dev_t_ realfs_devnum_for_path(const char *path) {
 }
 
 struct fd *realfs_open(struct mount *mount, const char *path, int flags, int mode) {
-    int real_flags = open_flags_real_from_fake(flags);
+    int real_flags = realfs_open_flags(flags);
     // Allocate before O_CREAT/O_TRUNC can change the backing filesystem.
     struct fd *fd = fd_create(&realfs_fdops);
     if (fd == NULL)
@@ -592,12 +592,30 @@ int realfs_fsetattr(struct fd *fd, struct attr attr) {
     return err;
 }
 
-int realfs_utime(struct mount *mount, const char *path, struct timespec atime, struct timespec mtime) {
-    struct timespec times[2] = {atime, mtime};
-    int err = utimensat(mount->root_fd, fix_path(path), times, 0);
-    if (err < 0)
+// utimensat(2) with Linux's UTIME_NOW and UTIME_OMIT. Darwin spells those
+// -1 and -2; taking Linux's values literally stores absurd timestamps.
+int realfs_utimensat(int dirfd, const char *path, const struct timespec times[2], int flags) {
+#ifdef __APPLE__
+#define LINUX_UTIME_NOW_ 0x3fffffff
+#define LINUX_UTIME_OMIT_ 0x3ffffffe
+    struct timespec host[2];
+    for (int i = 0; i < 2; i++) {
+        host[i] = times[i];
+        if (times[i].tv_nsec == LINUX_UTIME_NOW_)
+            host[i] = (struct timespec) { 0, UTIME_NOW };
+        else if (times[i].tv_nsec == LINUX_UTIME_OMIT_)
+            host[i] = (struct timespec) { 0, UTIME_OMIT };
+    }
+    times = host;
+#endif
+    if (utimensat(dirfd, path, times, flags) < 0)
         return errno_map();
     return 0;
+}
+
+int realfs_utime(struct mount *mount, const char *path, struct timespec atime, struct timespec mtime) {
+    struct timespec times[2] = {atime, mtime};
+    return realfs_utimensat(mount->root_fd, fix_path(path), times, 0);
 }
 
 int realfs_mkdir(struct mount *mount, const char *path, mode_t_ mode) {
@@ -658,7 +676,7 @@ int realfs_getflags(struct fd *fd) {
 }
 
 int realfs_setflags(struct fd *fd, dword_t flags) {
-    int ret = fcntl(fd->real_fd, F_SETFL, open_flags_real_from_fake(flags));
+    int ret = fcntl(fd->real_fd, F_SETFL, realfs_open_flags(flags));
     if (ret < 0)
         return errno_map();
     return 0;

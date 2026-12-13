@@ -9,6 +9,7 @@
 #include "fs/fd.h"
 #include "fs/path.h"
 #include "fs/dev.h"
+#include "fs/inode.h"
 #include "fs/real.h"
 #include "platform/platform.h"
 
@@ -1132,11 +1133,11 @@ dword_t sys_flock(fd_t f, dword_t operation) {
     struct fd *fd = f_get(f);
     if (fd == NULL)
         return _EBADF;
-    // TODO: POSIX doesn't allow flock to fail in this way. The check is here
-    // because a segfault is worse.
-    if (fd->mount->fs->flock == NULL)
-        return _EBADF;
-    return fd->mount->fs->flock(fd, operation);
+    // A filesystem that coordinates with other host processes forwards the
+    // lock to the host (realfs); everything else keeps it in the kernel.
+    if (fd->mount != NULL && fd->mount->fs->flock != NULL)
+        return fd->mount->fs->flock(fd, operation);
+    return flock_lock(fd, operation);
 }
 
 static dword_t sys_utime_common(fd_t at_f, addr_t path_addr, struct timespec atime, struct timespec mtime, dword_t flags) {

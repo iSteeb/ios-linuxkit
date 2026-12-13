@@ -131,6 +131,13 @@ test-writer-starvation: build-arm64-linux
 	ISH_BIN="$(abspath $(RELEASE_BUILD_DIR))/ish" FIXTURE_BIN="$(abspath $(RELEASE_BUILD_DIR))/writer-starvation" \
 	    python3 tests/host/writer-starvation.py
 
+.PHONY: test-hostfs
+# Linux filesystem semantics of a hostfs root, from inside the guest (fs/hostfs.c).
+# Needs a built CLI: ISH_BIN, else build-arm64-linux/ish or build/mac-release/ish.
+test-hostfs:
+	python3 tests/host/hostfs.py
+
+
 .PHONY: test-aot-kit test-xcode-gadget-guard test-darwin-feature-macros
 test-darwin-feature-macros:
 	bun test --timeout 60000 tests/host/darwin-feature-macros.test.ts

@@ -126,6 +126,11 @@ static int __path_normalize(const char *at_path, const char *path, char *out,
                 struct statbuf stat;
                 int err = mount->fs->stat(mount, possible_symlink, &stat);
                 mount_release(mount);
+                // A component that is not there under exactly this name ends
+                // the lookup here: on a case-insensitive host filesystem this
+                // is the only place a wrongly cased directory is noticed.
+                if (err == _ENOENT)
+                    return err;
                 if (err >= 0) {
                     if (!S_ISDIR(stat.mode))
                         return _ENOTDIR;
@@ -142,6 +147,30 @@ static int __path_normalize(const char *at_path, const char *path, char *out,
     *o = '\0';
     assert(path_is_normalized(out));
 
+    // Creating, removing or renaming an entry takes write permission on its
+    // directory. Symlink expansion re-enters this function, and only the
+    // innermost call reaches this point.
+    if (flags & N_PARENT_DIR_WRITE) {
+        char parent[MAX_PATH];
+        strcpy(parent, out);
+        char *slash = strrchr(parent, '/');
+        // The root of a mount is the empty path, as everywhere else.
+        if (slash == parent)
+            parent[0] = '\0';
+        else
+            *slash = '\0';
+        struct mount *mount = find_mount_and_trim_path(parent);
+        struct statbuf stat;
+        int err = mount->fs->stat(mount, parent, &stat);
+        mount_release(mount);
+        if (err < 0)
+            return err;
+        if (!S_ISDIR(stat.mode))
+            return _ENOTDIR;
+        err = access_check(&stat, AC_W);
+        if (err < 0)
+            return err;
+    }
     return 0;
 }
 

@@ -34,6 +34,8 @@ void db_begin_read(struct fakefs_db *fs);
 void db_begin_write(struct fakefs_db *fs);
 void db_commit(struct fakefs_db *fs);
 void db_rollback(struct fakefs_db *fs);
+// Suspension quiesce, used by fakefs_freeze() in fs/fake.c.
+int fake_db_freeze(struct fakefs_db *fs);
 
 bool db_exec(struct fakefs_db *fs, sqlite3_stmt *stmt);
 void db_reset(struct fakefs_db *fs, sqlite3_stmt *stmt);

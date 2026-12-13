@@ -7,6 +7,9 @@ extern const struct fd_ops realfs_fdops;
 extern const struct fs_ops realfs;
 
 struct fd *realfs_open(struct mount *mount, const char *path, int flags, int mode);
+int realfs_mount(struct mount *mount);
+// Host open(2) flags for guest flags, without O_DIRECTORY (see realfs_open_flags).
+int realfs_open_flags(int flags);
 
 ssize_t realfs_readlink(struct mount *mount, const char *path, char *buf, size_t bufsize);
 int realfs_link(struct mount *mount, const char *src, const char *dst);
@@ -26,6 +29,8 @@ int realfs_mkdir(struct mount *mount, const char *path, mode_t_ mode);
 
 int realfs_truncate(struct mount *mount, const char *path, off_t_ size);
 int realfs_utime(struct mount *mount, const char *path, struct timespec atime, struct timespec mtime);
+// utimensat(2) relative to dirfd, with the UTIME_NOW and UTIME_OMIT of the guest.
+int realfs_utimensat(int dirfd, const char *path, const struct timespec times[2], int flags);
 
 int realfs_statfs(struct mount *mount, struct statfsbuf *stat);
 int realfs_flock(struct fd *fd, int operation);

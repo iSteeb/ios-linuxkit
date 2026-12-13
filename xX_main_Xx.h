@@ -10,6 +10,7 @@
 #include "fs/dev.h"
 #include "fs/path.h"
 #include "fs/real.h"
+#include "fs/hostfs.h"
 #include "kernel/native_offload.h"
 #ifdef __APPLE__
 #include <sys/resource.h>
@@ -66,13 +67,16 @@ static inline int xX_main_Xx(int argc, char *const argv[], const char *envp) {
     const char *workdir = NULL;
     const struct fs_ops *fs = &realfs;
     const char *console = "/dev/tty1";
-    while ((opt = getopt(argc, argv, "+r:f:d:c:n:")) != -1) {
+    while ((opt = getopt(argc, argv, "+r:f:h:d:c:n:")) != -1) {
         switch (opt) {
             case 'r':
             case 'f':
+            case 'h':
                 root = optarg;
                 if (opt == 'f')
                     fs = &fakefs;
+                if (opt == 'h')
+                    fs = &hostfs;
                 break;
             case 'd':
                 workdir = optarg;

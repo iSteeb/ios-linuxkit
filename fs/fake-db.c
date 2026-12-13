@@ -157,6 +157,17 @@ void db_rollback(struct fakefs_db *fs) {
     sqlite3_mutex_leave(fs->lock);
 }
 
+int fake_db_freeze(struct fakefs_db *fs) {
+    // A transaction holds the lock for microseconds to milliseconds; the bound
+    // only matters for a stuck transaction, which leaves here with -_EBUSY.
+    for (int i = 0; i < 500; i++) {
+        if (sqlite3_mutex_try(fs->lock) == SQLITE_OK)
+            return 0;
+        usleep(2000);
+    }
+    return -_EBUSY;
+}
+
 static void bind_path(sqlite3_stmt *stmt, int i, const char *path) {
     sqlite3_bind_blob(stmt, i, path, strlen(path), SQLITE_TRANSIENT);
 }
@@ -418,8 +429,13 @@ int fake_db_deinit(struct fakefs_db *fs) {
         sqlite3_finalize(fs->stmt.path_unlink);
         sqlite3_finalize(fs->stmt.path_rename);
         sqlite3_finalize(fs->stmt.path_from_inode);
+        // A frozen database outlives the suspension: wait for its thaw rather
+        // than close the connection under the held transaction lock.
+        sqlite3_mutex_enter(fs->lock);
         sqlite3_finalize(fs->stmt.try_cleanup_inode);
-        return sqlite3_close(fs->db);
+        int err = sqlite3_close(fs->db);
+        sqlite3_mutex_leave(fs->lock);
+        return err;
     }
     return SQLITE_OK;
 }

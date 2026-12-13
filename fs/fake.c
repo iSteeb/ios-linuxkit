@@ -1040,6 +1040,41 @@ static int fakefs_umount(struct mount *mount) {
     return 0;
 }
 
+#define FAKEFS_FROZEN_MAX 8
+
+static struct fakefs_db *frozen_dbs[FAKEFS_FROZEN_MAX];
+static unsigned frozen_count;
+
+// Returns 0 when frozen, 1 when there is no fakefs mount and so nothing to
+// freeze, and a negative errno when a transaction did not finish in time.
+int fakefs_freeze(void) {
+    int err = 1;
+    // mounts_lock stays held throughout: an unmount cannot then free a
+    // database whose lock is taken below, and no fakefs transaction takes it.
+    lock(&mounts_lock);
+    struct mount *mount;
+    list_for_each_entry(&mounts, mount, mounts) {
+        if (mount->fs != &fakefs)
+            continue;
+        err = frozen_count == FAKEFS_FROZEN_MAX ? -_EBUSY : fake_db_freeze(&mount->fakefs);
+        if (err < 0) {
+            printk("fakefs: cannot freeze for suspension, error %d\n", err);
+            fakefs_thaw();
+            break;
+        }
+        frozen_dbs[frozen_count++] = &mount->fakefs;
+        err = 0;
+    }
+    unlock(&mounts_lock);
+    return err;
+}
+
+void fakefs_thaw(void) {
+    // A mutex may only be released by the thread that took it.
+    while (frozen_count > 0)
+        sqlite3_mutex_leave(frozen_dbs[--frozen_count]->lock);
+}
+
 static void fakefs_inode_orphaned(struct mount *mount, ino_t inode) {
     struct fakefs_db *fs = &mount->fakefs;
     db_begin_write(fs);
@@ -1064,7 +1099,6 @@ const struct fs_ops fakefs = {
     .close = realfs_close,
     .stat = fakefs_stat,
     .fstat = fakefs_fstat,
-    .flock = realfs_flock,
     .setattr = fakefs_setattr,
     .fsetattr = fakefs_fsetattr,
     .getpath = realfs_getpath,

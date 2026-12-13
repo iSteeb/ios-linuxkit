@@ -34,4 +34,14 @@ bool fakefs_bind_mount_resolve_path(const char *resolved, char *out_path, size_t
  * offload handlers that execute on the host but receive guest paths. */
 bool fakefs_bind_mount_translate_path(const char *path, char *out_path, size_t out_size);
 
+/* Suspension quiesce. iOS kills (RUNNINGBOARD 0xdead10cc) an app it has to
+ * suspend while it holds an exclusive file lock, and a WAL write transaction
+ * on meta.db is one. fakefs_freeze() ends that possibility: every transaction
+ * on every fakefs mount has finished and none can start until fakefs_thaw(),
+ * which must run on the thread that froze. Returns 0 when frozen, 1 when
+ * there is no fakefs mount (nothing to freeze), or -_EBUSY (nothing is frozen
+ * then) if a transaction did not finish in time. */
+int fakefs_freeze(void);
+void fakefs_thaw(void);
+
 #endif

@@ -252,3 +252,86 @@ void file_lock_remove_owned_by(struct fd *fd, void *owner) {
     }
     unlock(&inode->lock);
 }
+
+// flock(2). A lock belongs to an open file description, which in this kernel
+// is the struct fd itself (dup and fork share it), so it is released when the
+// last reference to that fd is closed. Keeping it here rather than forwarding
+// it to the host also means no host lock is ever held while iOS suspends the
+// app, which it kills the app for (RUNNINGBOARD 0xdead10cc).
+
+struct flock_lock {
+    struct list chain;
+    struct fd *fd;
+    int type; // LOCK_SH_ or LOCK_EX_
+};
+
+static bool flock_granted(struct inode_data *inode, struct fd *fd, int type) {
+    struct flock_lock *lock;
+    list_for_each_entry(&inode->flock_locks, lock, chain) {
+        if (lock->fd == fd)
+            continue; // converting the caller's own lock
+        if (lock->type == LOCK_EX_ || type == LOCK_EX_)
+            return false;
+    }
+    return true;
+}
+
+// Replaces fd's lock with type, or removes it when type is 0. Every waiter on
+// the inode is woken, whatever description it holds.
+static int flock_set(struct inode_data *inode, struct fd *fd, int type) {
+    struct flock_lock *lock = NULL;
+    if (type != 0) {
+        lock = malloc(sizeof(*lock));
+        if (lock == NULL)
+            return _ENOMEM;
+        lock->fd = fd;
+        lock->type = type;
+        list_init(&lock->chain);
+    }
+    struct flock_lock *old, *tmp;
+    list_for_each_entry_safe(&inode->flock_locks, old, tmp, chain) {
+        if (old->fd == fd) {
+            list_remove(&old->chain);
+            free(old);
+        }
+    }
+    if (lock != NULL)
+        list_add(&inode->flock_locks, &lock->chain);
+    notify(&inode->flock_unlock);
+    return 0;
+}
+
+int flock_lock(struct fd *fd, int operation) {
+    int type = operation & (LOCK_SH_ | LOCK_EX_);
+    if (type == (LOCK_SH_ | LOCK_EX_))
+        return _EINVAL;
+    if (fd->inode == NULL)
+        return _EBADF;
+
+    struct inode_data *inode = fd->inode;
+    lock(&inode->lock);
+    int err = 0;
+    // Unlocking takes no lock from anyone else, so it never has to wait.
+    while (type != 0 && !flock_granted(inode, fd, type)) {
+        if (operation & LOCK_NB_) {
+            err = _EAGAIN;
+            break;
+        }
+        err = wait_for(&inode->flock_unlock, &inode->lock, NULL);
+        if (err < 0)
+            break;
+    }
+    if (err == 0)
+        err = flock_set(inode, fd, type);
+    unlock(&inode->lock);
+    return err;
+}
+
+void flock_release(struct fd *fd) {
+    struct inode_data *inode = fd->inode;
+    if (inode == NULL)
+        return;
+    lock(&inode->lock);
+    flock_set(inode, fd, 0);
+    unlock(&inode->lock);
+}

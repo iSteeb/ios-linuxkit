@@ -17,6 +17,10 @@ struct inode_data {
     struct list posix_locks;
     cond_t posix_unlock;
 
+    // flock() locks: one per open file description, see fs/lock.c
+    struct list flock_locks;
+    cond_t flock_unlock;
+
     uint32_t socket_id;
 
     lock_t lock;
@@ -75,5 +79,10 @@ int fcntl_setlk(struct fd *fd, struct flock_ *flock, bool block);
 
 // locks the inode internally
 void file_lock_remove_owned_by(struct fd *fd, void *owner);
+
+// flock(2), kept in the kernel: the lock belongs to the open file description
+// (dup and fork share it) and goes away when that is closed.
+int flock_lock(struct fd *fd, int operation);
+void flock_release(struct fd *fd);
 
 #endif

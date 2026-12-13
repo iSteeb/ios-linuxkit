@@ -158,6 +158,7 @@ if get_option('kernel') == 'ish'
         'fs/path.c',
         'fs/real.c',
         'fs/fake.c',
+        'fs/hostfs.c',
 
         'fs/proc.c',
         'fs/proc/entry.c',
