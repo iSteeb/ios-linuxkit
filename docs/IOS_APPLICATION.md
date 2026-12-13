@@ -106,9 +106,35 @@ Input is native, but its bytes depend on terminal modes the guest program contro
 
 ## Host integration
 
+### Filesystem storage
+
+A filesystem is a directory holding the Linux tree itself, read by `hostfs`
+(`fs/hostfs.c`), under the app's `Documents/Filesystems`. With
+`UIFileSharingEnabled` and `LSSupportsOpeningDocumentsInPlace` set, the Files
+app shows that folder under On My iPhone. The host cannot hold an owner other
+than the app's user, set-id bits or device nodes; each file or directory that
+needs one of them keeps it in the `ish.linux` extended attribute, and a marker
+bit in the host mode (sticky on a file, set-user-id on a directory) says the
+attribute is there. A lookup reads the attribute only when the marker is set.
+
+APFS is case-insensitive and takes only UTF-8 names. Lookups are exact all the
+same: a name stored with another spelling is a collision, not the other file.
+Names the volume cannot hold are stored percent-encoded behind a `%`.
+
+Guest root is not held to the permission bits: when the host refuses it
+something (writing a `0444` file, creating in a `0555` directory), the missing
+bit is lent to the object for that call and taken back afterwards.
+
+The conversion from the layout before 2.7.11 (`data/` and `meta.db`) runs in
+`Roots` at the first launch: `hostfs_upgrade_from_fakefs()` in
+`tools/fakefs.c` moves the metadata onto the files, then the tree is renamed
+into `Documents`. A filesystem that cannot be converted stays where it was
+and is read by fakefs.
+
 ### Bind mounts
 
-`fakefs_bind_mount()` maps a host directory into the guest. The iOS wrapper in `app/iOSFS.m` calls this API when the app exposes host-managed files. The mount remains inside the iOS sandbox and honours the read-only argument in fakefs path resolution.
+`fakefs_bind_mount()` maps a host directory into the guest of a fakefs root.
+The iOS wrapper in `app/iOSFS.m` calls this API when the app exposes host-managed files. The mount remains inside the iOS sandbox and honours the read-only argument in fakefs path resolution. On a hostfs root the wrapper instead makes the mount point a directory of the root (`hostfs_mkdir_p()`) and mounts `iosfs` over it.
 
 ```c
 int fakefs_bind_mount(const char *linux_path,

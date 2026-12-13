@@ -18,14 +18,14 @@ This is a reusable runtime kit. The terminal is a reference shell; the runtime a
 
 ## Current state
 
-The current source version is **2.7.10** with Apple build-number floor **850** (the TestFlight pipeline adds its run number) ([release notes](docs/reports/releases/IOS_LINUXKIT_2.7.10.md)). The repository supports ARM64 Linux programs. Ordinary builds use the interpreter. Optional ahead-of-time (AOT) builds include translated Linux code in the application executable, without generating executable code at runtime. The accelerated iOS build includes Bun and the Go toolchain; code without a matching translation uses the interpreter.
+The current source version is **2.7.11** with Apple build-number floor **850** (the TestFlight pipeline adds its run number) ([release notes](docs/reports/releases/IOS_LINUXKIT_2.7.11.md)). The repository supports ARM64 Linux programs. Ordinary builds use the interpreter. Optional ahead-of-time (AOT) builds include translated Linux code in the application executable, without generating executable code at runtime. The accelerated iOS build includes Bun and the Go toolchain; code without a matching translation uses the interpreter.
 
 Linux experiments support training-profile-selected AOT images with lower resident memory, while preserving interpreter fallback. The [RSS/timing report](docs/reports/audits/AOT_RSS_OPTIM_2026-11-16.md) and [fresh phase profiles](docs/reports/audits/AOT_PHASE_PROFILE_2026-11-16.md) record the trade-off: lower selected-image RSS and a capacity-neutral block-hash improvement, but no demonstrated AOT break-even through work count64. Gadget execution remains the default; Apple/device qualification is separate.
 
 ## What is in the repository
 
 - an ARM64 instruction decoder and AArch64 host gadgets under `asbestos/guest-arm64/`;
-- a 48-bit guest address space, Linux syscall layer, signals, sockets and fakefs;
+- a 48-bit guest address space, Linux syscall layer, signals, sockets, and two filesystems: fakefs (a directory plus a SQLite database) and hostfs (the Linux tree itself, `fs/hostfs.c`);
 - the `iSH-ARM64` iOS application target, xterm.js terminal frontend (with Ghostty Web also available) and an `iSH-ARM64-ffmpeg` integration target;
 - Linux-host builds for development and regression testing;
 - staged tests for instructions, syscalls, language runtimes and command-line packages;
@@ -68,6 +68,15 @@ echo '9bf70a7f18ea44094cbb5f70c58f9af129c8214745743db0e68e5502cc2ce773  alpine-m
   alpine-arm64-fakefs
 ./build-arm64-linux/ish -f ./alpine-arm64-fakefs /bin/sh
 ```
+
+A plain directory works as the filesystem too, without the database step; `-h` takes one (the iOS app stores its filesystems this way):
+
+```sh
+mkdir alpine-hostfs && tar -xzf alpine-minirootfs-3.24.2-aarch64.tar.gz -C alpine-hostfs
+./build-arm64-linux/ish -h ./alpine-hostfs /bin/sh
+```
+
+`make test-hostfs` runs a Linux-semantics fixture on an empty `-h` root.
 
 `fakefsify` is built when Meson finds libarchive. Existing build directories retain their original Meson configuration; remove or reconfigure them when changing the compiler or build type.
 
