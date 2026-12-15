@@ -161,6 +161,21 @@ def wait_for_build(client: Client, app_id: str, version: str, build: str, timeou
         time.sleep(30)
 
 
+def add_build_to_group(client: Client, group: dict, build: dict) -> None:
+    try:
+        client.request("POST", f"/betaGroups/{group['id']}/relationships/builds",
+                       body={"data": [{"type": "builds", "id": build["id"]}]})
+    except ASCError as error:
+        # App Store Connect has answered a VALID build with "no resource of type
+        # 'builds' with id" on this side (2.7.5, 2.7.13), while the build's own
+        # relationship to the same group takes it.
+        if "HTTP 404" not in str(error):
+            raise
+        print(f"group-side link refused ({str(error).splitlines()[0]}); linking from the build")
+        client.request("POST", f"/builds/{build['id']}/relationships/betaGroups",
+                       body={"data": [{"type": "betaGroups", "id": group["id"]}]})
+
+
 def set_whats_new(client: Client, build_id: str, locale: str, text: str) -> None:
     text = text.strip()
     if not text:
@@ -206,8 +221,7 @@ def main() -> int:
         group = find_external_group(client, app["id"], args.group)
         build = wait_for_build(client, app["id"], args.version, args.build, args.timeout)
         set_whats_new(client, build["id"], locale, notes)
-        client.request("POST", f"/betaGroups/{group['id']}/relationships/builds",
-                       body={"data": [{"type": "builds", "id": build["id"]}]})
+        add_build_to_group(client, group, build)
         print(f"added to external group {args.group!r}")
         client.request("POST", "/betaAppReviewSubmissions", body={"data": {
             "type": "betaAppReviewSubmissions",
