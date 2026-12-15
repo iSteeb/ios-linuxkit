@@ -28,4 +28,3 @@ e2e_out/
 # Legacy bench scripts (replaced by benchmark/)
 bench/
 xvnc.jsonl
-alpine-*-fakefs/
