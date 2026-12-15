@@ -5,7 +5,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
 ISH_BIN="${ISH_BIN:-$PROJECT_DIR/build-arm64-linux/ish}"
-ROOTFS="${ROOTFS:-$PROJECT_DIR/alpine-arm64-fakefs}"
+ROOTFS="${ROOTFS:-$PROJECT_DIR/alpine-arm64-hostfs}"
 ROOTFS_LANES="${ROOTFS_LANES:-default=$ROOTFS}"
 LANE_NAME="${LANE_NAME:-default}"
 TIMEOUT_S="${TIMEOUT_S:-180}"
@@ -44,7 +44,7 @@ guest_run_timed() {
 
     start_ms="$(date +%s%3N)"
     set +e
-    timeout "$TIMEOUT_S" "$ISH_BIN" -f "$ROOTFS" /bin/sh -lc "export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin HOME=/root NO_COLOR=1 CI=1 TERM=dumb; { $cmd; }; rc=\$?; printf '\n__ISH_STATUS:%s\n' \"\$rc\"" >"$out" 2>&1
+    timeout "$TIMEOUT_S" "$ISH_BIN" -h "$ROOTFS" /bin/sh -lc "export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin HOME=/root NO_COLOR=1 CI=1 TERM=dumb; { $cmd; }; rc=\$?; printf '\n__ISH_STATUS:%s\n' \"\$rc\"" >"$out" 2>&1
     rc=$?
     set -e
     end_ms="$(date +%s%3N)"
@@ -65,7 +65,7 @@ guest_run_timed() {
 }
 
 ensure_lane_basics() {
-    timeout "$TIMEOUT_S" "$ISH_BIN" -f "$ROOTFS" /bin/sh -lc "test -f /etc/resolv.conf || echo nameserver 1.1.1.1 >/etc/resolv.conf; mkdir -p /tmp/node-bun-perf" >/dev/null 2>&1 || true
+    timeout "$TIMEOUT_S" "$ISH_BIN" -h "$ROOTFS" /bin/sh -lc "test -f /etc/resolv.conf || echo nameserver 1.1.1.1 >/etc/resolv.conf; mkdir -p /tmp/node-bun-perf" >/dev/null 2>&1 || true
 }
 
 run_lane() {

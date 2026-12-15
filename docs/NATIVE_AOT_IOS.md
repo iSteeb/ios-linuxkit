@@ -24,9 +24,9 @@ git checkout master
 git submodule update --init --recursive
 ```
 
-For the recording step, prepare a Darwin ARM64 recorder and a fakefs containing
+For the recording step, prepare a Darwin ARM64 recorder and a hostfs root containing
 the exact musl, BusyBox, Bun and Go files bundled with the app. See
-[Linux development](LINUX_DEVELOPMENT.md) for fakefs basics and
+[Linux development](LINUX_DEVELOPMENT.md) for hostfs basics and
 [AOT build instructions](NATIVE_AOT_BUILD_PLAN.md) for recording tools.
 Linux recorder executables cannot run directly on macOS.
 
@@ -147,7 +147,7 @@ To repeat it in a writable Mac test filesystem:
 
 ```sh
 ISH_BIN=/absolute/path/to/no-emitter-linked-cli \
-ROOTFS=/absolute/path/to/bun-go-fakefs ISH_JIT=1 GO_AOT_NO_EMIT=1 \
+ROOTFS=/absolute/path/to/bun-go-hostfs ISH_JIT=1 GO_AOT_NO_EMIT=1 \
   bun test tests/host/go-aot.test.ts
 ```
 
@@ -155,7 +155,7 @@ Check that the recorder keeps Go and gofmt in separate images:
 
 ```sh
 GO_AOT_RECORDER=/absolute/path/to/darwin-recorder \
-ROOTFS=/absolute/path/to/bun-go-fakefs \
+ROOTFS=/absolute/path/to/bun-go-hostfs \
   bun test tests/host/go-aot-record.test.ts
 ```
 

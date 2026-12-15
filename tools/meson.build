@@ -14,16 +14,16 @@ if not libarchive.found()
 endif
 
 if libarchive.found()
-    fakefsify_src = [
-        'fakefsify.c',
-        'fakefs.c',
+    hostfsify_src = [
+        'hostfsify.c',
+        'hostfs-archive.c',
         '../util/fchdir.c',
     ]
-    fakefsify = executable('fakefsify', fakefsify_src, dependencies: [libarchive], link_with: [libfakefs], include_directories: [includes])
-    custom_target('unfakefsify',
+    executable('hostfsify', hostfsify_src, dependencies: [libarchive], include_directories: [includes])
+    custom_target('unhostfsify',
         build_by_default: true,
-        command: ['ln', '-sf', 'fakefsify', '@OUTPUT@'],
-        output: 'unfakefsify')
+        command: ['ln', '-sf', 'hostfsify', '@OUTPUT@'],
+        output: 'unhostfsify')
 endif
 
 if host_machine.system() == 'linux'

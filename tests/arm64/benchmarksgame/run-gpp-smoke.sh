@@ -5,7 +5,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 
 ISH_BIN="${ISH_BIN:-$PROJECT_DIR/build-arm64-linux/ish}"
-ROOTFS="${ROOTFS:-$PROJECT_DIR/alpine-arm64-fakefs}"
+ROOTFS="${ROOTFS:-$PROJECT_DIR/alpine-arm64-hostfs}"
 TIMEOUT_S="${TIMEOUT_S:-1200}"
 REPORT_DIR="${REPORT_DIR:-/workspace/tmp}"
 STAMP="$(date +%Y%m%d-%H%M%S)"
@@ -22,12 +22,12 @@ mkdir -p "$REPORT_DIR"
 log() { printf '>>> %s\n' "$*"; }
 
 guest_capture() {
-    timeout "$TIMEOUT_S" "$ISH_BIN" -f "$ROOTFS" /bin/sh -c "export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin; { $1; }; rc=\$?; printf '\n__ISH_STATUS:%s\n' \"\$rc\""
+    timeout "$TIMEOUT_S" "$ISH_BIN" -h "$ROOTFS" /bin/sh -c "export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin; { $1; }; rc=\$?; printf '\n__ISH_STATUS:%s\n' \"\$rc\""
 }
 
 push_tree() {
     local src="$1" dst="$2"
-    tar -C "$src" -cf - . | timeout "$TIMEOUT_S" "$ISH_BIN" -f "$ROOTFS" /bin/sh -c "rm -rf '$dst' && mkdir -p '$dst' && tar -xf - -C '$dst'"
+    tar -C "$src" -cf - . | timeout "$TIMEOUT_S" "$ISH_BIN" -h "$ROOTFS" /bin/sh -c "rm -rf '$dst' && mkdir -p '$dst' && tar -xf - -C '$dst'"
 }
 
 ensure_guest_packages() {
@@ -109,7 +109,7 @@ PY
 
 prepare_guest() {
     push_tree "$HOST_TMP/src" "$GUEST_WORK/src"
-    timeout "$TIMEOUT_S" "$ISH_BIN" -f "$ROOTFS" /bin/sh -c "mkdir -p '$GUEST_WORK/out'; cat > '$GUEST_WORK/run.sh'" <<'GUEST'
+    timeout "$TIMEOUT_S" "$ISH_BIN" -h "$ROOTFS" /bin/sh -c "mkdir -p '$GUEST_WORK/out'; cat > '$GUEST_WORK/run.sh'" <<'GUEST'
 set -eu
 export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
 cd /tmp/benchmarksgame-gpp-smoke

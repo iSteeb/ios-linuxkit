@@ -43,6 +43,10 @@ struct proc_dir_entry {
 
     // symlink
     int (*readlink)(struct proc_entry *entry, char *buf);
+
+    // magic symlink (fs_ops->open_link): open() of this entry gives a new
+    // description of the file it names
+    struct fd *(*open_link)(struct proc_entry *entry, int flags, int mode);
     
     // remove
     int (*unlink)(struct proc_entry *entry);

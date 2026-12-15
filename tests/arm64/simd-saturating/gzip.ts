@@ -8,7 +8,7 @@ const [binaryArg, rootArg, outputArg] = process.argv.slice(2);
 if (!binaryArg || !rootArg || !outputArg) throw Error('usage: gzip.ts ISH ROOTFS NEW_EVIDENCE');
 const binary = resolve(binaryArg), root = resolve(rootArg), output = resolve(outputArg);
 mkdirSync(output); const inputs = join(output, 'inputs'); mkdirSync(inputs);
-const data = join(root, 'data');
+const data = root;
 const busybox = join(data, 'bin/busybox');
 const nativeBusybox = join(output, 'busybox'), loader = join(output, 'ld-musl-aarch64.so.1');
 writeFileSync(nativeBusybox, readFileSync(busybox)); chmodSync(nativeBusybox, 0o755);
@@ -28,7 +28,7 @@ function run(label: string, args: string[], success: boolean) {
 const native = (label: string, args: string[], success = true) =>
   run(`native-${label}`, [loader, '--library-path', join(data, 'lib'), nativeBusybox, ...args], success);
 const guest = (label: string, args: string[], success = true) =>
-  run(`guest-${label}`, [binary, '-f', root, '/bin/busybox', ...args], success);
+  run(`guest-${label}`, [binary, '-h', root, '/bin/busybox', ...args], success);
 // Reconstruct the exact original failing corpus, not a new training workload.
 const records: string[] = [];
 for (let i = 0; i < 18000; i++) records.push(`id=${i} group=${i % 37} tag=${i % 7 === 0 ? 'needle' : 'hay'} value=${(i * 3571) % 99991}`);
@@ -46,7 +46,7 @@ writeFileSync(join(inputs, 'truncated.gz'), hostGzip.subarray(0, hostGzip.length
 const corrupt = Buffer.from(hostGzip); corrupt[corrupt.length - 8] ^= 0xff;
 writeFileSync(join(inputs, 'corrupt.gz'), corrupt);
 run('stage-tar', ['tar', '-cf', join(output, 'inputs.tar'), '-C', inputs, '.'], true);
-const staged = Bun.spawnSync([binary, '-f', root, '/bin/sh', '-ec', 'mkdir -p /tmp/gzip-regress; tar -xf - -C /tmp/gzip-regress'],
+const staged = Bun.spawnSync([binary, '-h', root, '/bin/sh', '-ec', 'mkdir -p /tmp/gzip-regress; tar -xf - -C /tmp/gzip-regress'],
   { env, stdin: readFileSync(join(output, 'inputs.tar')), timeout: 120_000 });
 writeFileSync(join(output, 'stage.log'), staged.stderr); if (staged.exitCode) throw Error('fixture staging failed');
 let passed = 0;

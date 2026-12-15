@@ -80,18 +80,18 @@ printf 'ninja\\n' >> "$SRCROOT/calls"
 exit ${mode === 'ninja-failure' ? 24 : 0}
 `, { mode: 0o755 });
       if (mode !== 'missing-archive') {
-        for (const library of ['libish.a', 'libish_emu.a', 'libfakefs.a']) {
+        for (const library of ['libish.a', 'libish_emu.a']) {
           writeFileSync(join(build, library), 'archive fixture');
         }
       }
       const proc = Bun.spawnSync(['sh', buildPhase], {
         env: { ...process.env, SRCROOT: root, MESON_BUILD_DIR: build,
-          CONFIGURATION_BUILD_DIR: products, NINJA_TARGETS: 'libish.a libish_emu.a libfakefs.a' },
+          CONFIGURATION_BUILD_DIR: products, NINJA_TARGETS: 'libish.a libish_emu.a' },
       });
       const expectedCode = mode === 'success' ? 0 : mode === 'meson-failure' ? 23 : mode === 'ninja-failure' ? 24 : 1;
       expect(proc.exitCode).toBe(expectedCode);
       expect(readFileSync(join(root, 'calls'), 'utf8')).toBe(mode === 'meson-failure' ? 'meson\n' : 'meson\nninja\n');
-      for (const library of ['libish.a', 'libish_emu.a', 'libfakefs.a']) {
+      for (const library of ['libish.a', 'libish_emu.a']) {
         expect(existsSync(join(products, library))).toBe(mode === 'success');
         if (mode === 'success') expect(readlinkSync(join(products, library))).toBe(join(build, library));
       }

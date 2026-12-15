@@ -154,14 +154,14 @@ static void test_o_nofollow(const char *file, const char *link) {
 }
 
 // ---------------------------------------------------------------------------
-// #31 — fakefs_stat()'s hook-routed branch memset the statbuf and then filled
+// #31 — a filesystem's stat branch memset the statbuf and then filled
 // fields by hand, but never set dev (nor nlink/blksize). fstat() went through
 // realfs/copy_stat and did set it, so stat() and fstat() on one file reported
 // the same inode with different st_dev. GNU coreutils' psame_inode() reads
 // that as "the file was replaced while being copied" and cp refuses to copy.
 //
 // Runs against whatever path it is given, so it is meaningful on a plain
-// rootfs and on a fakefs mount point alike.
+// rootfs and on a mounted directory alike.
 // ---------------------------------------------------------------------------
 static void test_stat_fstat_agreement(const char *path) {
     section("#31 stat/fstat agreement (psame_inode)");
@@ -506,7 +506,7 @@ static void test_posix_timer_sigev_signal(void) {
 }
 
 int main(int argc, char **argv) {
-    // Optional extra path to check stat/fstat on, e.g. a fakefs mount point.
+    // Optional extra path to check stat/fstat on, e.g. a mounted directory.
     const char *extra_path = argc > 1 ? argv[1] : NULL;
 
     const char *file = "/tmp/regress_file.txt";

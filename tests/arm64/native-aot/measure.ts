@@ -20,7 +20,7 @@ for(const [name,command] of Object.entries(cases)){
  // First matched pair warms host page cache; not part of measurements.
  for(let round=-1;round<runs;round++) for(const mode of round%2 ? ['aot','gadget'] : ['gadget','aot']){
   const start=performance.now();
-  const r=Bun.spawnSync(['timeout','-k','3','120','taskset','-c',cpu,mode==='aot'?aot:baseline,'-f',root,'/bin/sh','-ec',command+'; cat /proc/ish/jit 2>/dev/null || true'],{env:{...env,ISH_JIT_STATS:'1'},stdout:'pipe',stderr:'pipe'});
+  const r=Bun.spawnSync(['timeout','-k','3','120','taskset','-c',cpu,mode==='aot'?aot:baseline,'-h',root,'/bin/sh','-ec',command+'; cat /proc/ish/jit 2>/dev/null || true'],{env:{...env,ISH_JIT_STATS:'1'},stdout:'pipe',stderr:'pipe'});
   const ms=performance.now()-start,text=r.stdout.toString(),err=r.stderr.toString();
   await Bun.write(`${out}/${name}-${mode}-${round}.log`,text+err);
   if(r.exitCode!==0)throw Error(`${name}/${mode}: exit ${r.exitCode}`);

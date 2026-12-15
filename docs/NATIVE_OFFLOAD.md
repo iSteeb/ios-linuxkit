@@ -15,7 +15,7 @@ uses the legacy fake handler; it is not real FFmpeg or a cooperative handler.
 
 | Contract | Registration | Arguments/filesystem | I/O and lifetime |
 |---|---|---|---|
-| Legacy in-process | `native_offload_add_handler` | Host-path translation, process-wide host CWD, later fakefs metadata scans. | Pipe forwarders; no bounded cancellation guarantee. |
+| Legacy in-process | `native_offload_add_handler` | Host-path translation, process-wide host CWD. | Pipe forwarders; no bounded cancellation guarantee. |
 | macOS host executable | `native_offload_add` / CLI `-n NAME=PATH` | Existing host-path/redirect-library integration. | Checked spawn setup, owned forwarders and child reap. |
 | Cooperative in-process | `native_offload_add_cooperative_handler` | Raw guest argv and retained guest VFS root/CWD/umask; no host chdir, rewriting or directory scans. | Guest-thread-owned borrowed context; explicit checkpoints; restricted stream restrictions. |
 
@@ -44,8 +44,8 @@ use detached task/token workers, `pthread_cancel` or async cancellation.
 Use `native_handler_fs(context)` and `native_fs_open` with guest flags from
 `kernel/fs.h`. Opens return owned guest `struct fd` references; close them before
 return. The retained root, CWD and umask preserve guest mount, permission,
-symlink and fakefs metadata semantics even if another caller changes its CWD.
-No host path is returned. New realfs/fakefs backing opens reserve the descriptor
+symlink and metadata semantics even if another caller changes its CWD.
+No host path is returned. New realfs/hostfs backing opens reserve the descriptor
 before open/create/truncate, so descriptor allocation refusal has no backing-file
 effect. Later failure can leave a new partial file.
 
@@ -110,7 +110,7 @@ make test-arm64-offload-setup test-arm64-native-fs \
 
 The actual-source Linux adapters cover setup rollback, VFS concurrency and
 ownership, 39 TCP dispatcher modes, 1,000 signal/completion races and 51
-local-copy modes on each of realfs/fakefs. Use matching gadget/native build
+local-copy modes on each of realfs/hostfs. Use matching gadget/native build
 archives. [Validation](VALIDATION.md) supplies broader release/debug, procfs,
 compatibility and frozen-AOT checks. Dated evidence is in the
 [setup](reports/audits/OFFLOAD_SETUP_2026-10-02.md),

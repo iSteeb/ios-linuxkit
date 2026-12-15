@@ -50,7 +50,7 @@ export async function main(args:string[]) {
  if(option==='--bun')cases.push(['bun',`/usr/local/bin/bun -e 'if (Array.from({length:1000},(_,i)=>i).reduce((a,b)=>a+b,0)!==499500) throw Error("sum"); console.log("bun-ok")'`]);
  for(const [name,command] of cases){
  const path=join(out,name+'.gdb');await Bun.write(path,executionScript(name));
- const r=Bun.spawnSync(['timeout','-k','3','120','gdb','-q','-batch','-x',path,'--args',binary,'-f',root,'/bin/sh','-ec',command],{env:cleanEnv('linked-no-emitter'),stdout:'pipe',stderr:'pipe',maxBuffer:8*1024*1024});
+ const r=Bun.spawnSync(['timeout','-k','3','120','gdb','-q','-batch','-x',path,'--args',binary,'-h',root,'/bin/sh','-ec',command],{env:cleanEnv('linked-no-emitter'),stdout:'pipe',stderr:'pipe',maxBuffer:8*1024*1024});
  const log=r.stdout.toString()+r.stderr.toString();await Bun.write(join(out,name+'.log'),log);
  if(r.exitCode!==0||!log.includes(`ACTUAL_AOT_PC ${name}`)||log.includes('Error in testing')||!log.includes(name+'-ok')||!/segments 0, units 0, code 0 KB/.test(log))throw Error(`${name}: execution proof failed, exit ${r.exitCode}; see ${out}`);
  console.log(name+': native PC hit, no emitter, normal exit');

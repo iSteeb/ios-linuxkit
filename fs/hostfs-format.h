@@ -1,9 +1,9 @@
 //
 // hostfs-format.h: how hostfs spells Linux metadata on the host filesystem.
 //
-// Shared by fs/hostfs.c (the filesystem) and by the import, export and
-// migration code in tools/fakefs.c, which is also built into the fakefsify
-// tool without the kernel. Everything here is self-contained.
+// Shared by fs/hostfs.c (the filesystem) and by the import and export code
+// in tools/hostfs-archive.c, which is built into the hostfsify tool without
+// the kernel. Everything here is self-contained.
 //
 // An object's host mode says whether it has Linux metadata at all: a regular
 // file or FIFO that has it carries the host sticky bit, a directory that has
@@ -27,6 +27,13 @@
 #include <unistd.h>
 
 #define HOSTFS_META_XATTR "ish.linux"
+#ifdef __APPLE__
+#else
+// Linux filesystems only take attributes in a namespace; user.* is the one
+// an unprivileged owner may set.
+#undef HOSTFS_META_XATTR
+#define HOSTFS_META_XATTR "user.ish.linux"
+#endif
 #define HOSTFS_META_MAGIC 0x494c4e58 // "ILNX"
 #define HOSTFS_META_VERSION 1
 
@@ -220,6 +227,15 @@ static inline int hostfs_meta_put(int fd, const char *path, const struct hostfs_
             r = HOSTFS_REMOVE_META();
         }
 #undef HOSTFS_REMOVE_META
+#ifndef __APPLE__
+        if (r < 0 && errno == EPERM) {
+            // Linux keeps user.* to files and directories, so anything else it
+            // is asked about has never had the attribute. (APFS answers ENOATTR.)
+            struct stat st;
+            if ((fd >= 0 ? fstat(fd, &st) : lstat(path, &st)) == 0 && !S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode))
+                r = 0;
+        }
+#endif
         if (r < 0 && errno != HOSTFS_XATTR_ABSENT)
             return -1;
     }

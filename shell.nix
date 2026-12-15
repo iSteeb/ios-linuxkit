@@ -6,6 +6,5 @@ pkgs.mkShell {
 		pkgs.lld
 		pkgs.meson
 		pkgs.ninja
-		pkgs.sqlite
 	];
 }

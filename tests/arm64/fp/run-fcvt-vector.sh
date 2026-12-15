@@ -6,7 +6,7 @@ PROJECT_DIR="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 
 CC="${CC:-clang}"
 ISH_BIN="${ISH_BIN:-$PROJECT_DIR/build-arm64-linux/ish}"
-ROOTFS="${ROOTFS:-$PROJECT_DIR/alpine-arm64-fakefs}"
+ROOTFS="${ROOTFS:-$PROJECT_DIR/alpine-arm64-hostfs}"
 TIMEOUT_S="${TIMEOUT_S:-120}"
 GUEST_WORK="/tmp/arm64-fcvt-vector"
 HOST_TMP="$(mktemp -d)"
@@ -37,10 +37,10 @@ test -d "$ROOTFS" || { echo "missing rootfs: $ROOTFS" >&2; exit 1; }
 timeout "$TIMEOUT_S" "$TEST_BIN" | grep -qx 'fcvt-vector-ok'
 
 tar -C "$HOST_TMP" -cf - fcvt-vector |
-    timeout "$TIMEOUT_S" "$ISH_BIN" -f "$ROOTFS" /bin/sh -c \
+    timeout "$TIMEOUT_S" "$ISH_BIN" -h "$ROOTFS" /bin/sh -c \
         "rm -rf '$GUEST_WORK' && mkdir -p '$GUEST_WORK' && tar -xf - -C '$GUEST_WORK'"
 
-timeout "$TIMEOUT_S" "$ISH_BIN" -f "$ROOTFS" "$GUEST_WORK/fcvt-vector" |
+timeout "$TIMEOUT_S" "$ISH_BIN" -h "$ROOTFS" "$GUEST_WORK/fcvt-vector" |
     grep -qx 'fcvt-vector-ok'
 
 echo 'fcvt-vector-gate-ok'

@@ -27,7 +27,6 @@
 //
 // The tree keeps real modes, which is what lets the Files app show it as it
 // is. The host then holds the app, and with it guest root, to those bits;
-// fakefs never had the problem because it keeps modes in its database only.
 // So when the host refuses something guest root may do (write a 0444 file,
 // list a 0600 directory, create in a 0555 one), the missing bit is lent to
 // the object for the duration of that call and taken back afterwards.
@@ -719,6 +718,13 @@ static struct fd *hostfs_open(struct mount *mount, const char *path, int flags, 
     int err = hostfs_ref_init(mount, path, &ref);
     if (err < 0)
         return ERR_PTR(err);
+    // Allocate before O_CREAT/O_TRUNC can change the backing filesystem, as
+    // realfs_open does: an allocation failure then has nothing to undo.
+    struct fd *fd = fd_create(&hostfs_fdops);
+    if (fd == NULL) {
+        hostfs_ref_done(&ref);
+        return ERR_PTR(_ENOMEM);
+    }
 
     int access = AC_R;
     if ((flags & O_ACCMODE_) == O_WRONLY_)
@@ -739,18 +745,9 @@ static struct fd *hostfs_open(struct mount *mount, const char *path, int flags, 
     }
     hostfs_ref_done(&ref);
 
-    if (args.fd_no < 0)
+    if (args.fd_no < 0) {
+        free(fd);
         return ERR_PTR(err);
-    struct fd *fd = fd_create(&hostfs_fdops);
-    if (fd == NULL) {
-        close(args.fd_no);
-        if (args.created) {
-            if (hostfs_ref_init(mount, path, &ref) == 0) {
-                unlinkat(ref.dirfd, ref.path, 0);
-                hostfs_ref_done(&ref);
-            }
-        }
-        return ERR_PTR(_ENOMEM);
     }
     fd->real_fd = args.fd_no;
     fd->dir = NULL;

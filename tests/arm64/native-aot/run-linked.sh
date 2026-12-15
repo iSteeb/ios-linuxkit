@@ -2,7 +2,7 @@
 # Linked image acceptance/execution gate. Must use a no-emission build.
 set -euo pipefail
 : "${ISH_BIN:?set ISH_BIN to jit_emit=false CLI}"
-: "${ROOTFS:?set ROOTFS to staged Alpine fakefs}"
+: "${ROOTFS:?set ROOTFS to staged Alpine hostfs}"
 : "${AOT_RECORD_DIR:?set AOT_RECORD_DIR to completed targeted recorder directory}"
 TMP=${EVIDENCE_DIR:-$(mktemp -d)}
 mkdir -p "$TMP"
@@ -14,7 +14,7 @@ workload=$(cat "$AOT_RECORD_DIR/workload.sh")
 for mode in aot off; do
   enabled=1; [[ $mode == off ]] && enabled=0
   timeout -k 3 "${TIMEOUT_S:-120}" env ISH_JIT="$enabled" ISH_JIT_STATS=1 ISH_AOT_FAMILY=0 \
-    "$ISH_BIN" -f "$ROOTFS" /bin/sh -ec "$workload; cat /proc/ish/jit" >"$TMP/$mode.log" 2>&1
+    "$ISH_BIN" -h "$ROOTFS" /bin/sh -ec "$workload; cat /proc/ish/jit" >"$TMP/$mode.log" 2>&1
   grep -qx AOT_TRAIN_OK "$TMP/$mode.log"
 done
 grep -q 'mode: AOT images only (no executable memory)' "$TMP/aot.log"

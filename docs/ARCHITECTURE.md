@@ -104,7 +104,7 @@ The `kernel/` and `fs/` trees implement Linux-facing process, memory, signal, fi
 The principal filesystem choices are:
 
 - **realfs**, which exposes a host directory directly;
-- **fakefs**, which stores Linux metadata in SQLite while keeping file contents under a host directory;
+- **hostfs**, which keeps the Linux tree on the host with its ownership, modes and device nodes in an extended attribute on each file (`fs/hostfs.c`);
 - in-memory and synthetic filesystems for `/tmp`, `/proc`, devices and pseudo-terminals.
 
 This userspace compatibility layer reproduces enough Linux behaviour for the tested userland. Kernel modules, namespaces, cgroups and device passthrough are unavailable.
@@ -151,6 +151,6 @@ The initial process path in `xX_main_Xx.h` adds `--jitless`, `--no-lazy`, `--no-
 
 The `iSH-ARM64` target links the userspace kernel and emulator libraries into an iOS application. Its build downloads the AArch64 Alpine rootfs declared by `app/GuestARM64.xcconfig`. `app/download-root.sh` verifies the pinned SHA-256 and AArch64 BusyBox before atomically replacing the bundled archive.
 
-Host integration includes fakefs bind mounts through `fakefs_bind_mount()` and optional legacy native command handlers through `native_offload_add_handler()`.
+Host integration includes host folder mounts (`iosfs`, `app/iOSFS.m`) and optional legacy native command handlers through `native_offload_add_handler()`.
 The cooperative API has a separate ownership/VFS contract and is not enabled by
 the supplied schemes. These interfaces run inside the app's iOS sandbox and inherit its trust boundary.

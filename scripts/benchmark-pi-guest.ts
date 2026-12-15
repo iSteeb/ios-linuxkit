@@ -31,13 +31,13 @@ try {
         }
         writeFileSync(join(stage, 'request.json'), JSON.stringify(auth), { mode: 0o600 });
     }
-    const mkdir = Bun.spawnSync([ish, '-f', root, '/bin/mkdir', '-p', '/mnt/benchmark', '/mnt/pi-auth'],
+    const mkdir = Bun.spawnSync([ish, '-h', root, '/bin/mkdir', '-p', '/mnt/benchmark', '/mnt/pi-auth'],
         { env, stdout: 'pipe', stderr: 'pipe', timeout: 10000 });
     if (mkdir.exitCode) throw Error('Guest mountpoint creation failed');
     env.ISH_BIND_MOUNTS = `/mnt/benchmark=${fixtures}:ro,/mnt/pi-auth=${stage}:ro`;
     for (let run = 1; run <= runs; run++) {
         const start = performance.now();
-        const child = Bun.spawn([ish, '-f', root, '/usr/bin/env', 'BUN_JSC_useJIT=0',
+        const child = Bun.spawn([ish, '-h', root, '/usr/bin/env', 'BUN_JSC_useJIT=0',
             'BUN_JSC_numberOfGCMarkers=1', 'BUN_JSC_useConcurrentGC=0', 'DO_NOT_TRACK=1',
             'BUN_RUNTIME_TRANSPILER_CACHE_PATH=0',
             '/usr/local/bin/bun', '/mnt/benchmark/pi-workload.mjs',

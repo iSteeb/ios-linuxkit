@@ -10,7 +10,7 @@ cd "$PROJECT"
 timeout -k 2 90 make build-arm64-linux RELEASE_BUILD_DIR="$BUILD_DIR" NINJA='ninja -j2' -j2
 DEFS=(-DGUEST_ARM64=1 -DENGINE_ASBESTOS=1)
 if grep -q -- '-DISH_JIT=1' "$BUILD_DIR/compile_commands.json"; then DEFS+=(-DISH_JIT=1); fi
-LIBS=(-Wl,--start-group "$BUILD_DIR/libish.a" "$BUILD_DIR/libish_emu.a" "$BUILD_DIR/libfakefs.a" -Wl,--end-group -lrt -lm -ldl -lsqlite3)
+LIBS=(-Wl,--start-group "$BUILD_DIR/libish.a" "$BUILD_DIR/libish_emu.a" -Wl,--end-group -lrt -lm -ldl)
 for name in poll-lifetime poll-deadline poll-edge; do
     WRAPS=()
     if [[ "$name" == poll-lifetime ]]; then

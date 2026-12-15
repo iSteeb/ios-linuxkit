@@ -22,10 +22,10 @@ void ios_linuxkit_rootfs_link_anchor(void) {
 static __init int ish_rootfs(void) {
     rootfs_mounted = true;
 
-    const char *fakefs_path = DefaultRootPath();
-    int err = do_mount(fakefs_path, "/root", "fakefs", MS_SILENT, NULL);
+    const char *hostfs_path = DefaultRootPath();
+    int err = do_mount(hostfs_path, "/root", "hostfs", MS_SILENT, NULL);
     if (err < 0) {
-        pr_emerg("ish: failed to mount fakefs root from %s: %s\n", fakefs_path, errname(err));
+        pr_emerg("ish: failed to mount hostfs root from %s: %s\n", hostfs_path, errname(err));
         return err;
     }
     init_chdir("/root");

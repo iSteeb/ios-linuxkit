@@ -12,7 +12,7 @@ PROJECT="$(cd "$HERE/../../.." && pwd)"
 CC="${CC:-clang}"
 ZIG="${ZIG:-}"
 ISH_BIN="${ISH_BIN:-$PROJECT/build-arm64-linux/ish}"
-ROOTFS="${ROOTFS:-$PROJECT/alpine-arm64-fakefs}"
+ROOTFS="${ROOTFS:-$PROJECT/alpine-arm64-hostfs}"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
@@ -44,15 +44,15 @@ else
         -o "$TMP/cryptovec-elf"
 fi
 
-tar -C "$TMP" -cf - cryptovec-elf | "$ISH_BIN" -f "$ROOTFS" /bin/sh -ec \
+tar -C "$TMP" -cf - cryptovec-elf | "$ISH_BIN" -h "$ROOTFS" /bin/sh -ec \
     'mkdir -p /tmp/cryptovec && tar -xf - -C /tmp/cryptovec'
 
 # Emulated, native gadgets (incl. EOR3 when the host has FEAT_SHA3).
-"$ISH_BIN" -f "$ROOTFS" /tmp/cryptovec/cryptovec-elf > "$TMP/guest.log"
+"$ISH_BIN" -h "$ROOTFS" /tmp/cryptovec/cryptovec-elf > "$TMP/guest.log"
 diff -u "$TMP/native.log" "$TMP/guest.log"
 
 # Emulated, EOR3 forced through the C fallback.
-ISH_HOST_SHA3=0 "$ISH_BIN" -f "$ROOTFS" /tmp/cryptovec/cryptovec-elf > "$TMP/guest_soft.log"
+ISH_HOST_SHA3=0 "$ISH_BIN" -h "$ROOTFS" /tmp/cryptovec/cryptovec-elf > "$TMP/guest_soft.log"
 diff -u "$TMP/native.log" "$TMP/guest_soft.log"
 
 echo 'crypto-vector-gate-ok: tbl/tbx/pmull/eor3/aese, native vs guest vs soft-fallback'

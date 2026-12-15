@@ -25,7 +25,7 @@ Linux experiments support training-profile-selected AOT images with lower reside
 ## What is in the repository
 
 - an ARM64 instruction decoder and AArch64 host gadgets under `asbestos/guest-arm64/`;
-- a 48-bit guest address space, Linux syscall layer, signals, sockets, and two filesystems: fakefs (a directory plus a SQLite database) and hostfs (the Linux tree itself, `fs/hostfs.c`);
+- a 48-bit guest address space, Linux syscall layer, signals, sockets, and one filesystem for stored roots, hostfs (the Linux tree itself, with its metadata on the files, `fs/hostfs.c`), beside the host passthrough of `-r`;
 - the `iSH-ARM64` iOS application target, xterm.js terminal frontend (with Ghostty Web also available) and an `iSH-ARM64-ffmpeg` integration target;
 - Linux-host builds for development and regression testing;
 - staged tests for instructions, syscalls, language runtimes and command-line packages;
@@ -36,12 +36,12 @@ The iOS app is a reference terminal and packaging target. The outer iOS sandbox 
 
 ## Quick start on AArch64 Linux
 
-Install Clang, Meson, Ninja, pkg-config, SQLite development files and libarchive development files. On Debian or Ubuntu:
+Install Clang, Meson, Ninja, pkg-config and libarchive development files. On Debian or Ubuntu:
 
 ```sh
 sudo apt install \
   clang make meson ninja-build pkg-config git curl file tar \
-  libsqlite3-dev libarchive-dev
+  libarchive-dev
 ```
 
 Clone the submodules and build:
@@ -58,27 +58,19 @@ Run against the host filesystem:
 ./build-arm64-linux/ish -r / /bin/echo hello
 ```
 
-To create an Alpine fakefs, download the root filesystem named in `app/GuestARM64.xcconfig`, then import it:
+To create an Alpine root filesystem, download the one named in `app/GuestARM64.xcconfig` and import it with `hostfsify`, which writes the Linux ownership and modes onto the files; `-h` mounts the directory (the iOS app stores its filesystems this way):
 
 ```sh
 curl -fLO https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/aarch64/alpine-minirootfs-3.24.2-aarch64.tar.gz
-echo '9bf70a7f18ea44094cbb5f70c58f9af129c8214745743db0e68e5502cc2ce773  alpine-minirootfs-3.24.2-aarch64.tar.gz' | sha256sum -c -
-./build-arm64-linux/tools/fakefsify \
+./build-arm64-linux/tools/hostfsify \
   alpine-minirootfs-3.24.2-aarch64.tar.gz \
-  alpine-arm64-fakefs
-./build-arm64-linux/ish -f ./alpine-arm64-fakefs /bin/sh
+  alpine-arm64-hostfs
+./build-arm64-linux/ish -h ./alpine-arm64-hostfs /bin/sh
 ```
 
-A plain directory works as the filesystem too, without the database step; `-h` takes one (the iOS app stores its filesystems this way):
+`make alpine-arm64-hostfs` does the same for the gates, from the verified download, and adds their packages. `make test-hostfs` runs a Linux-semantics fixture on an empty `-h` root.
 
-```sh
-mkdir alpine-hostfs && tar -xzf alpine-minirootfs-3.24.2-aarch64.tar.gz -C alpine-hostfs
-./build-arm64-linux/ish -h ./alpine-hostfs /bin/sh
-```
-
-`make test-hostfs` runs a Linux-semantics fixture on an empty `-h` root.
-
-`fakefsify` is built when Meson finds libarchive. Existing build directories retain their original Meson configuration; remove or reconfigure them when changing the compiler or build type.
+`hostfsify` is built when Meson finds libarchive. Existing build directories retain their original Meson configuration; remove or reconfigure them when changing the compiler or build type.
 
 ## Build and test commands
 
@@ -100,7 +92,7 @@ mkdir alpine-hostfs && tar -xzf alpine-minirootfs-3.24.2-aarch64.tar.gz -C alpin
 | Run npm CLI coverage | `make test-arm64-npm-cli-runtime-coverage` |
 | Measure Node and Bun | `make test-arm64-node-bun-perf` |
 
-The runtime and CLI targets can install packages into their fakefs. Use a disposable copy when package state matters. Reports are written to `REPORT_DIR`, which defaults to `/workspace/tmp`.
+The runtime and CLI targets can install packages into their rootfs. Use a disposable copy when package state matters. Reports are written to `REPORT_DIR`, which defaults to `/workspace/tmp`.
 
 ## AOT builds
 
@@ -166,7 +158,7 @@ hosts and guests named in each report.
 |---|---|
 | [Documentation index](docs/README.md) | Choosing the maintained guide or dated report. |
 | [Architecture](docs/ARCHITECTURE.md) | Interpreter, memory, kernel and host boundaries. |
-| [Linux development](docs/LINUX_DEVELOPMENT.md) | Building, fakefs creation, command-line use and diagnostics. |
+| [Linux development](docs/LINUX_DEVELOPMENT.md) | Building, hostfs rootfs creation, command-line use and diagnostics. |
 | [iOS application](docs/IOS_APPLICATION.md) | Xcode schemes, rootfs packaging and host integration. |
 | [Linux AOT](docs/NATIVE_AOT_BUILD_PLAN.md) | Recording, linking, running, testing and measuring local AOT. |
 | [Memory admission](docs/MEMORY_ADMISSION.md) | Default-off portable tickets, opt-in Linux pressure sampling, and deferred platform adapters. |

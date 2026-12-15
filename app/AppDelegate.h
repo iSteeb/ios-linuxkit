@@ -19,13 +19,6 @@
 + (void)bootIfNeeded;
 + (BOOL)kernelIsBooted;
 
-// iOS kills an app it has to suspend while it holds an SQLite database lock
-// (RUNNINGBOARD 0xdead10cc), so every filesystem transaction is finished and
-// held before the app can be suspended. All of these are main-thread only.
-- (void)allScenesDidEnterBackground;
-- (void)resumeLinuxFromSuspension;
-// Runs block now, or when Linux resumes if it is frozen for suspension.
-+ (void)runWhenLinuxResumes:(void (^)(void))block;
 #endif
 
 @end

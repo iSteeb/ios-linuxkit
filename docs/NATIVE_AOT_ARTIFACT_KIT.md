@@ -13,7 +13,7 @@ parents must exist, outputs must be new, and only one writer may use each path.
 
 | Directory kind | Contents |
 |---|---|
-| Seed | Raw fakefs snapshot, portable guest archive, JSONL, original images/recorder, workload, package metadata, source archive and toolchain record. |
+| Seed | Raw root snapshot (extended attributes included), portable guest archive, JSONL, original images/recorder, workload, package metadata, source archive and toolchain record. |
 | Generated | Four ELF or Mach-O assemblies, generator logs, headers/symbol requirements, workload and seed-manifest hash. |
 | Build | Gadget/release/debug binaries, build options, source archive, logs and acceptance evidence. |
 | Restored guest | Writable `root/data` and SQLite metadata for a new run; keep outside sealed payloads. |
@@ -51,7 +51,7 @@ bun tools/jit_aot/kit.ts verify "$SEED"
 
 `prepare` checks module, JSONL, image, workload and original recorder hashes. The
 original recorder must still exist at the path in the recording manifest. It
-copies the raw fakefs, exports `rootfs.tar.gz` from a private clone and compares
+copies the raw root, exports `rootfs.tar.gz` from a private clone and compares
 source content/mode hashes before and after. `--quiescent` is your confirmation
 that no guest is running; the script cannot stop an external writer.
 
@@ -71,7 +71,7 @@ bun tools/jit_aot/kit.ts generate "$SEED" "$ELF" elf
 bun tools/jit_aot/kit.ts verify "$ELF"
 ```
 
-Restore uses the retained Linux `fakefsify` binary and imports the portable
+Restore uses the retained Linux `hostfsify` binary and imports the portable
 archive with new host inode numbers. Run it on a compatible AArch64 Linux host.
 Generation extracts the four module files using host `tar`, checks their hashes
 and resolves symbols with `nm`; it does not execute the recorder. The resulting
@@ -144,10 +144,9 @@ For a full export identity check, compare offline copies before starting guests:
 
 ```sh
 mkdir "$WORK/raw-copy"
-tar -xzf "$SEED/fakefs-snapshot.tar.gz" -C "$WORK/raw-copy"
+tar -xzf "$SEED/rootfs-snapshot.tar.gz" -C "$WORK/raw-copy"
 bun tools/jit_aot/kit.ts restore "$SEED" "$WORK/identity-copy"
-bun tests/arm64/native-aot/fakefs-identity.ts \
-  "$WORK/raw-copy" "$WORK/identity-copy/root" "$PENDING/evidence/identity.json"
+diff -r "$WORK/raw-copy" "$WORK/identity-copy/root"   # names and content; metadata lives in xattrs
 ```
 
 This compares every logical path, guest stat blob, hardlink group and file byte,

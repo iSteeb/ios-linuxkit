@@ -6,6 +6,10 @@
 #define N_SYMLINK_FOLLOW 1
 #define N_SYMLINK_NOFOLLOW 2
 #define N_PARENT_DIR_WRITE 4
+// For open(): with N_SYMLINK_FOLLOW, stop at a magic link (fs_ops->is_magic_link)
+// as the last component and return 1 instead of following it; the fs opens the
+// referenced file with fs_ops->open_link.
+#define N_SYMLINK_STOP_MAGIC 8
 
 // Normalizes the path specified and writes the result into the out buffer.
 //

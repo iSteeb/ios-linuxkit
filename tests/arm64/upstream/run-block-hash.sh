@@ -12,8 +12,8 @@ san=""
 if [ "${SANITIZE:-0}" = 1 ]; then san="-fsanitize=address,undefined -fno-omit-frame-pointer -latomic"; fi
 $CC -std=gnu11 -D_GNU_SOURCE -O2 -g -Wall -Wextra -Werror $flags $san \
   -I"$ROOT" -I"$BUILD" "$ROOT/tests/arm64/upstream/block-hash.c" \
-  -Wl,--start-group "$BUILD/libish.a" "$BUILD/libish_emu.a" "$BUILD/libfakefs.a" \
-  -Wl,--end-group -lsqlite3 -lpthread -lm -ldl -lrt -o "$OUT/test"
+  -Wl,--start-group "$BUILD/libish.a" "$BUILD/libish_emu.a" \
+  -Wl,--end-group -lpthread -lm -ldl -lrt -o "$OUT/test"
 timeout 20 "$OUT/test" > "$OUT/test.out" 2> "$OUT/test.err"
 grep -qx block-hash-ok "$OUT/test.out"
 echo "block-hash-test-ok $OUT"

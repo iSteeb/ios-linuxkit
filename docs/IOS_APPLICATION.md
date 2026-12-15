@@ -82,7 +82,6 @@ then builds and links:
 
 - `libish.a` — userspace kernel and filesystems;
 - `libish_emu.a` — ARM64 decoder, gadgets and TLB;
-- `libfakefs.a` — fakefs metadata handling.
 
 `app/AppARM64.xcconfig` includes `app/App.xcconfig` and `app/GuestARM64.xcconfig`. The latter supplies `GUEST_ARM64=1`, the guest architecture and the rootfs URL.
 
@@ -125,24 +124,15 @@ Guest root is not held to the permission bits: when the host refuses it
 something (writing a `0444` file, creating in a `0555` directory), the missing
 bit is lent to the object for that call and taken back afterwards.
 
-The conversion from the layout before 2.7.11 (`data/` and `meta.db`) runs in
-`Roots` at the first launch: `hostfs_upgrade_from_fakefs()` in
-`tools/fakefs.c` moves the metadata onto the files, then the tree is renamed
-into `Documents`. A filesystem that cannot be converted stays where it was
-and is read by fakefs.
+A fresh install imports `root.tar.gz` with `hostfs_import()` in
+`tools/hostfs-archive.c`. The layout before 2.7.11 (`data/` and `meta.db`,
+read by the SQLite-backed fakefs) is no longer read: the only deployment was
+converted by 2.7.11, and the filesystem, its conversion and the SQLite
+dependency were removed in 2.7.12.
 
 ### Bind mounts
 
-`fakefs_bind_mount()` maps a host directory into the guest of a fakefs root.
-The iOS wrapper in `app/iOSFS.m` calls this API when the app exposes host-managed files. The mount remains inside the iOS sandbox and honours the read-only argument in fakefs path resolution. On a hostfs root the wrapper instead makes the mount point a directory of the root (`hostfs_mkdir_p()`) and mounts `iosfs` over it.
-
-```c
-int fakefs_bind_mount(const char *linux_path,
-                      const char *host_path,
-                      bool read_only);
-```
-
-Validate both paths before accepting them from an external caller. A bind mount bypasses ordinary fakefs storage boundaries for the selected host directory.
+When the user adds a host folder, the iOS wrapper in `app/iOSFS.m` makes the mount point a directory of the root (`hostfs_mkdir_p()`) and mounts `iosfs` over it, so the folder is a filesystem of its own inside the app's sandbox. On the command line, `ISH_BIND_MOUNTS` does the same with a realfs mount.
 
 ### Native offload
 

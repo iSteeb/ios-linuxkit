@@ -19,8 +19,12 @@ NATIVE_BUILD_DIR ?= build-arm64-native-release
 PROFILE_BUILD_DIR ?= build-arm64-profile-exact
 AOT_RECORD_DIR ?= /workspace/tmp/ish-aot-targeted
 MESON_SETUP_ARGS ?=
-ROOTFS_DIR ?= $(CURDIR)/alpine-arm64-fakefs
-DEBIAN_ROOTFS_DIR ?= $(CURDIR)/debian-arm64-fakefs
+ROOTFS_DIR ?= $(CURDIR)/alpine-arm64-hostfs
+DEBIAN_ROOTFS_DIR ?= $(CURDIR)/debian-arm64-hostfs
+# The Alpine lane is imported from the rootfs the app bundles (app/GuestARM64.xcconfig).
+ROOTFS_URL := $(shell sed -n 's/^ROOTFS_URL *= *//p' app/GuestARM64.xcconfig)
+ROOTFS_SHA256 := $(shell sed -n 's/^ROOTFS_SHA256 *= *//p' app/GuestARM64.xcconfig)
+ALPINE_PACKAGES ?= gcc musl-dev make bash
 DEBIAN_SUITE ?= trixie
 NODE_VERSION ?= 24.14.1
 BUN_VERSION ?= 1.3.13
@@ -51,7 +55,8 @@ help:
 	@echo "  make test-arm64-internal-continue-fixtures"
 	@echo "                                      Run opt-in ARM64 internal-continue first-call-site fixtures"
 	@echo "  make test-arm64-cli-corner-smoke   Run optional CLI/TUI/network/container corner-case smoke tests"
-	@echo "  make debian-arm64-fakefs           Build minimal Debian ARM64 fakefs lane"
+	@echo "  make alpine-arm64-hostfs           Build the Alpine ARM64 hostfs lane (the gates' default rootfs)"
+	@echo "  make debian-arm64-hostfs           Build minimal Debian ARM64 hostfs lane"
 	@echo "  make test-arm64-npm-cli-runtime-coverage"
 	@echo "                                      Run npm-only CLI package coverage across ROOTFS_LANES"
 	@echo "  make test-arm64-cli-package-runtime-coverage"
@@ -190,10 +195,27 @@ $(DEBIAN_ROOTFS_DIR): | build-arm64-linux
 	printf 'deb http://deb.debian.org/debian $(DEBIAN_SUITE) main\n' | sudo tee "$$WORK/etc/apt/sources.list" >/dev/null; \
 	sudo chroot "$$WORK" /bin/sh -lc 'apt-get clean; rm -rf /var/lib/apt/lists/* /var/cache/apt/* /tmp/* /var/tmp/* /usr/share/doc/* /usr/share/man/* /usr/share/info/* /usr/share/lintian /usr/share/linda'; \
 	sudo tar --numeric-owner -C "$$WORK" -cf "$$TAR" .; \
-	"$(CURDIR)/$(RELEASE_BUILD_DIR)/tools/fakefsify" "$$TAR" "$@"
+	sudo chown "$(shell id -u):$(shell id -g)" "$$TAR"; \
+	"$(CURDIR)/$(RELEASE_BUILD_DIR)/tools/hostfsify" "$$TAR" "$@" && rm -f "$$TAR"
 
-.PHONY: debian-arm64-fakefs
-debian-arm64-fakefs: $(DEBIAN_ROOTFS_DIR)
+# A hostfs lane is a directory tree with its Linux metadata on the files
+# (fs/hostfs.c), imported from the same archive the app ships.
+.PHONY: alpine-arm64-hostfs
+alpine-arm64-hostfs: | build-arm64-linux
+	@set -eu; \
+	WORK="$(REPORT_DIR)/alpine-arm64-rootfs"; \
+	rm -rf "$$WORK" "$@"; mkdir -p "$$WORK"; \
+	BUILT_PRODUCTS_DIR="$$WORK" CONTENTS_FOLDER_PATH=App \
+		ROOTFS_URL="$(ROOTFS_URL)" ROOTFS_SHA256="$(ROOTFS_SHA256)" sh app/download-root.sh; \
+	"$(CURDIR)/$(RELEASE_BUILD_DIR)/tools/hostfsify" "$$WORK/App/root.tar.gz" "$@"; \
+	if [ -n "$(ALPINE_PACKAGES)" ]; then \
+		timeout 900 "$(CURDIR)/$(RELEASE_BUILD_DIR)/ish" -h "$@" /bin/sh -c \
+			'printf "nameserver 1.1.1.1\n" > /etc/resolv.conf; apk update && apk add $(ALPINE_PACKAGES)' >/dev/null; \
+	fi; \
+	echo "built $@ from $(ROOTFS_URL)$(if $(ALPINE_PACKAGES), + $(ALPINE_PACKAGES))"
+
+.PHONY: debian-arm64-hostfs
+debian-arm64-hostfs: $(DEBIAN_ROOTFS_DIR)
 
 .PHONY: test-arm64-runtime-coverage
 test-arm64-runtime-coverage: build-arm64-linux $(DEBIAN_ROOTFS_DIR)
@@ -263,6 +285,22 @@ test-arm64-proc-mem-seek: build-arm64-linux $(DEBIAN_ROOTFS_DIR)
 	ROOTFS="$(DEBIAN_ROOTFS_DIR)" \
 	TIMEOUT_S="$(TIMEOUT_S)" \
 	./tests/arm64/proc/run-proc-mem-seek.sh
+
+.PHONY: test-arm64-proc-fd-reopen
+test-arm64-proc-fd-reopen: build-arm64-linux $(ROOTFS_DIR)
+	CC="$(CC)" \
+	ISH_BIN="$(CURDIR)/$(RELEASE_BUILD_DIR)/ish" \
+	ROOTFS="$(ROOTFS_DIR)" \
+	TIMEOUT_S="$(TIMEOUT_S)" \
+	./tests/arm64/proc/run-proc-fd-reopen.sh
+
+.PHONY: test-arm64-root-path-ops
+test-arm64-root-path-ops: build-arm64-linux $(ROOTFS_DIR)
+	CC="$(CC)" \
+	ISH_BIN="$(CURDIR)/$(RELEASE_BUILD_DIR)/ish" \
+	ROOTFS="$(ROOTFS_DIR)" \
+	TIMEOUT_S="$(TIMEOUT_S)" \
+	./tests/arm64/fs/run-root-path-ops.sh
 
 .PHONY: test-arm64-poll-regular
 test-arm64-poll-regular: build-arm64-linux

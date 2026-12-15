@@ -80,14 +80,14 @@ async function prepare(root:string,record:string,build:string,out:string,offline
  if(offline!=='--quiescent')throw Error('stop all guests first; explicitly pass --quiescent');
  const before=await treeSignature(root),m=await checkRecordings(record,root),s=stageFor(out);
  const provenance=await sourceInfo(s);
- mkdirSync(join(s,'bin'));for(const n of ['fakefsify','unfakefsify']){cpSync(join(build,'tools',n),join(s,'bin',n),{dereference:true});chmodSync(join(s,'bin',n),0o755);}
+ mkdirSync(join(s,'bin'));for(const n of ['hostfsify','unhostfsify']){cpSync(join(build,'tools',n),join(s,'bin',n),{dereference:true});chmodSync(join(s,'bin',n),0o755);}
  if(await sha(m.ish)!==m.ishSha256)throw Error('original recorder hash mismatch');
  cpSync(m.ish,join(s,'bin/recorder'));cpSync(join(build,'ish'),join(s,'bin/gadget'));chmodSync(join(s,'bin/recorder'),0o755);chmodSync(join(s,'bin/gadget'),0o755);
  cpSync(record,join(s,'recordings'),{recursive:true});
  // Preserve raw snapshot including WAL, then export only a private clone.
- checked(['tar','-czf',join(s,'fakefs-snapshot.tar.gz'),'-C',root,'.'],join(s,'snapshot.log'));
- const scratch=join(s,'export-scratch');mkdirSync(scratch);checked(['tar','-xzf',join(s,'fakefs-snapshot.tar.gz'),'-C',scratch]);
- checked([join(s,'bin/unfakefsify'),scratch,join(s,'rootfs.tar.gz')],join(s,'export.log'));
+ checked(['tar','-czf',join(s,'rootfs-snapshot.tar.gz'),'-C',root,'.'],join(s,'snapshot.log'));
+ const scratch=join(s,'export-scratch');mkdirSync(scratch);checked(['tar','-xzf',join(s,'rootfs-snapshot.tar.gz'),'-C',scratch]);
+ checked([join(s,'bin/unhostfsify'),scratch,join(s,'rootfs.tar.gz')],join(s,'export.log'));
  if(readFileSync(join(s,'export.log'),'utf8').includes('skipping '))throw Error('export skipped stale paths; inspect snapshot');
  require('node:fs').rmSync(scratch,{recursive:true});
  mkdirSync(join(s,'packages'));
@@ -99,8 +99,8 @@ async function prepare(root:string,record:string,build:string,out:string,offline
 async function restore(seed:string,out:string) {
  const m=await verify(seed);if(m.kind!=='seed')throw Error('restore needs seed');
  const s=stageFor(out);
- // fakefs_import requires a nonexistent directory.
- const root=join(s,'root');checked([join(seed,'bin/fakefsify'),join(seed,'rootfs.tar.gz'),root],join(s,'restore.log'));
+ // hostfs_import requires a nonexistent directory.
+ const root=join(s,'root');checked([join(seed,'bin/hostfsify'),join(seed,'rootfs.tar.gz'),root],join(s,'restore.log'));
  for(const i of m.modules)if(await sha(join(root,'data',i.path))!==i.sha256)throw Error(`restored module mismatch ${i.name}`);
  renameSync(s,out);return join(out,'root');
 }
@@ -192,7 +192,7 @@ async function run(bundle:string,root:string,mode:string,args:string[]) {
  const m=await verify(bundle);if(m.kind!=='build'||!['release','debug','gadget','off'].includes(mode)||!args.length)throw Error('run needs build, writable restored ROOT, release|debug|gadget|off, COMMAND...');
  // Never default to a sealed source guest or alter the caller's environment.
  const bin=join(bundle,'bin',mode==='off'?'release':mode);
- const r=Bun.spawn([bin,'-f',root,...args],{env:cleanEnv({ISH_JIT:mode==='off'||mode==='gadget'?'0':'1',ISH_AOT_FAMILY:'0',ISH_JIT_STATS:'1'}),stdin:'inherit',stdout:'inherit',stderr:'inherit'});process.exit(await r.exited);
+ const r=Bun.spawn([bin,'-h',root,...args],{env:cleanEnv({ISH_JIT:mode==='off'||mode==='gadget'?'0':'1',ISH_AOT_FAMILY:'0',ISH_JIT_STATS:'1'}),stdin:'inherit',stdout:'inherit',stderr:'inherit'});process.exit(await r.exited);
 }
 async function main(){const [cmd,...a]=process.argv.slice(2);const p=(i:number)=>{if(!a[i])throw Error('missing argument; use help');return resolve(a[i]);};
  switch(cmd){

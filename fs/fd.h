@@ -116,7 +116,6 @@ struct fd {
     int real_fd; // seeks on this fd require the lock TODO think about making a special lock just for that
     DIR *dir;
     struct inode_data *inode;
-    ino_t fake_inode;
     struct statbuf stat; // for adhoc fs
     struct fd_sockrestart sockrestart; // argh
 
@@ -131,6 +130,7 @@ typedef sdword_t fd_t;
 struct fd *fd_create(const struct fd_ops *ops);
 struct fd *fd_retain(struct fd *fd);
 int fd_close(struct fd *fd);
+struct fd *fd_reopen(struct fd *fd, int flags, int mode);
 
 int fd_getflags(struct fd *fd);
 int fd_setflags(struct fd *fd, int flags);

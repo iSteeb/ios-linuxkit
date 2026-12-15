@@ -37,9 +37,9 @@ ignored**. With the switch off, existing socket-option behaviour is unchanged.
 
 ## Start an isolated userspace daemon
 
-Use a disposable Alpine ARM64 fakefs. Do not use the host daemon or a running
+Use a disposable Alpine ARM64 hostfs root. Do not use the host daemon or a running
 app filesystem. Import a guest tar containing the official ARM64 `tailscale` and
-`tailscaled` binaries with `tools/fakefsify`; copying new files into fakefs `data/`
+`tailscaled` binaries with `tools/hostfsify`; copying new files into the root
 does not create the required metadata records. A non-root realfs cannot create
 the guest socket inode needed by the local API.
 
@@ -47,7 +47,7 @@ Build the normal gadget CLI and start the guest with the switch:
 
 ```sh
 make build-arm64-linux CC=clang
-ISH_NETLINK_STUB=1 build-arm64-linux/ish -f /absolute/test-fakefs /bin/sh
+ISH_NETLINK_STUB=1 build-arm64-linux/ish -h /absolute/test-hostfs /bin/sh
 ```
 
 Inside that guest:

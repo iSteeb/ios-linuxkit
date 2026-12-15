@@ -38,8 +38,6 @@
 #include "kernel/native_offload.h"
 #if !ISH_LINUX
 // Suspension quiesce, see fs/fake.h.
-int fakefs_freeze(void);
-void fakefs_thaw(void);
 #endif
 #ifdef ISH_AOT_BOOTSTRAP
 #include "asbestos/guest-arm64/jit.h"
@@ -57,8 +55,6 @@ extern void native_builtins_init(void);
 
 @property BOOL exiting;
 @property SCNetworkReachabilityRef reachability;
-@property BOOL linuxFrozen;
-@property (strong) NSMutableArray<void (^)(void)> *blocksWaitingForLinuxResume;
 #if !ISH_LINUX
 @property (strong) dispatch_source_t memoryDiagnostics;
 #endif
@@ -104,12 +100,6 @@ static int bootError;
 static BOOL kernelBooted;
 
 @implementation AppDelegate
-
-- (instancetype)init {
-    if ((self = [super init]))
-        _blocksWaitingForLinuxResume = [NSMutableArray new];
-    return self;
-}
 
 - (int)boot {
 #if !ISH_LINUX
@@ -168,14 +158,8 @@ static BOOL kernelBooted;
 #endif
     NSURL *root = [Roots.instance rootUrl:Roots.instance.defaultRoot];
 
-    // A filesystem is its own tree with its Linux metadata on the files; one
-    // that could not be converted still has its database beside the tree.
-    const struct fs_ops *rootfs = &hostfs;
-    if ([Roots.instance rootIsLegacyFakefs:root]) {
-        rootfs = &fakefs;
-        root = [root URLByAppendingPathComponent:@"data"];
-    }
-    int err = mount_root(rootfs, root.fileSystemRepresentation);
+    // A filesystem is its own tree with its Linux metadata on the files.
+    int err = mount_root(&hostfs, root.fileSystemRepresentation);
     if (err < 0)
         return err;
 
@@ -214,6 +198,7 @@ static BOOL kernelBooted;
     generic_mknodat(AT_PWD, "/dev/full", S_IFCHR|0666, dev_make(MEM_MAJOR, DEV_FULL_MINOR));
     generic_mknodat(AT_PWD, "/dev/random", S_IFCHR|0666, dev_make(MEM_MAJOR, DEV_RANDOM_MINOR));
     generic_mknodat(AT_PWD, "/dev/urandom", S_IFCHR|0666, dev_make(MEM_MAJOR, DEV_URANDOM_MINOR));
+    proc_install_dev_fd_links();
     
     generic_mkdirat(AT_PWD, "/dev/pts", 0755);
     generic_mkdirat(AT_PWD, "/mnt", 0755);
@@ -422,11 +407,7 @@ void SyncHostname(void) {
 
 void NetworkReachabilityCallback(SCNetworkReachabilityRef target, SCNetworkReachabilityFlags flags, void *info) {
     AppDelegate *self = (__bridge AppDelegate *) info;
-    // The filesystem may be frozen for suspension; the update then waits for
-    // the foreground.
-    [AppDelegate runWhenLinuxResumes:^{
-        [self configureDns];
-    }];
+    [self configureDns];
 }
 
 - (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)launchOptions {
@@ -537,67 +518,7 @@ void NetworkReachabilityCallback(SCNetworkReachabilityRef target, SCNetworkReach
         NSLog(@"APP_SHUTDOWN: exiting after background transition");
         exit(0);
     }
-#if !ISH_LINUX
-    [self allScenesDidEnterBackground];
-#endif
 }
-
-- (void)applicationWillEnterForeground:(UIApplication *)application {
-#if !ISH_LINUX
-    [self resumeLinuxFromSuspension];
-#endif
-}
-
-#if !ISH_LINUX
-// iOS kills an app it has to suspend while it holds an SQLite database lock
-// (RUNNINGBOARD 0xdead10cc), taking the whole Linux system with it. Every
-// write in the filesystem is such a lock, so they are held finished before
-// the app can be suspended, and released when it comes back. The scene
-// callbacks are the ones UIKit delivers (the app has the scene lifecycle);
-// the app delegate's is kept for a launch straight into the background.
-- (void)allScenesDidEnterBackground {
-    // With several windows (iPad), Linux keeps running while one is on screen.
-    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
-        if (scene.activationState == UISceneActivationStateForegroundActive)
-            return;
-    }
-    // While the Location Diary is tracking, iOS keeps the app running in the
-    // background and there is nothing to prepare for.
-    if (![AppDelegate kernelIsBooted] || LocationDiaryManager.shared.isTracking)
-        return;
-    [self freezeLinuxForSuspension];
-}
-
-- (void)freezeLinuxForSuspension {
-    if (self.linuxFrozen)
-        return;
-    int err = fakefs_freeze();
-    if (err < 0)
-        NSLog(@"Linux filesystem could not be frozen for suspension: error %d", err);
-    // 1: no SQLite-backed filesystem is mounted, so there is nothing to hold.
-    self.linuxFrozen = err == 0;
-}
-
-- (void)resumeLinuxFromSuspension {
-    if (!self.linuxFrozen)
-        return;
-    fakefs_thaw();
-    self.linuxFrozen = NO;
-    NSArray<void (^)(void)> *blocks = [self.blocksWaitingForLinuxResume copy];
-    [self.blocksWaitingForLinuxResume removeAllObjects];
-    for (void (^block)(void) in blocks)
-        block();
-}
-
-+ (void)runWhenLinuxResumes:(void (^)(void))block {
-    AppDelegate *delegate = (AppDelegate *) UIApplication.sharedApplication.delegate;
-    if (!delegate.linuxFrozen) {
-        block();
-        return;
-    }
-    [delegate.blocksWaitingForLinuxResume addObject:[block copy]];
-}
-#endif
 
 - (void)applicationDidReceiveMemoryWarning:(UIApplication *)application {
 #if !ISH_LINUX

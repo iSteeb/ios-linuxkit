@@ -2,10 +2,9 @@
 // Mappings are configured via CLI: -n ffmpeg -n ffprobe=/usr/local/bin/ffprobe
 // Phase 1: macOS only via posix_spawn.
 //
-// Path redirection is handled transparently by libfakefs_redirect.dylib,
-// injected into the native process via DYLD_INSERT_LIBRARIES. This intercepts
-// all filesystem calls (open, stat, access, etc.) and redirects absolute guest
-// paths to the fakefs data directory. No argv-level path rewriting needed.
+// Host paths for guest paths come from the mount table (build_host_path_for_guest):
+// a hostfs or realfs root is a host directory, and a bind mount is a realfs
+// mount of another one.
 
 #include <unistd.h>
 #include <string.h>
@@ -40,14 +39,8 @@
 #include "kernel/native_offload_policy.h"
 #include "kernel/fs.h"
 #include "fs/fd.h"
-#include "fs/fake-db.h"
-#ifdef ISH_INTERNAL
-#include "fs/fake.h"
-#else
-#define ISH_INTERNAL
-#include "fs/fake.h"
-#undef ISH_INTERNAL
-#endif
+#include "fs/hostfs.h"
+#include "fs/real.h"
 
 // Startup registration is single-threaded; freeze before any guest can exec.
 static atomic_bool registry_frozen;
@@ -96,10 +89,6 @@ static struct offload_entry offload_entries[NATIVE_OFFLOAD_MAX];
 static int offload_count = 0;
 
 #ifdef HAS_POSIX_SPAWN
-// Path to the redirect dylib (resolved once at startup)
-static char dylib_path[PATH_MAX];
-static bool dylib_found = false;
-
 static char *auto_detect_host_path(const char *name) {
     static const char *search_dirs[] = {
         "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", NULL
@@ -113,26 +102,6 @@ static char *auto_detect_host_path(const char *name) {
     return NULL;
 }
 
-// Find the redirect dylib next to the ish binary
-static void resolve_dylib_path(void) {
-#ifdef __APPLE__
-    char exe[PATH_MAX];
-    uint32_t size = sizeof(exe);
-    if (_NSGetExecutablePath(exe, &size) != 0)
-        return;
-    char *real = realpath(exe, NULL);
-    if (!real) return;
-    char *dir = dirname(real);
-    snprintf(dylib_path, sizeof(dylib_path), "%s/libfakefs_redirect.dylib", dir);
-    free(real);
-    if (access(dylib_path, F_OK) == 0)
-        dylib_found = true;
-    else
-        fprintf(stderr, "native_offload: warning: %s not found, path redirection disabled\n",
-                dylib_path);
-#endif // Apple executable discovery is not modelled by the Linux spawn fixture.
-}
-
 int native_offload_add(const char *spec) {
     if (atomic_load_explicit(&registry_frozen, memory_order_acquire) ||
             !spec || !*spec) return -1;
@@ -140,10 +109,6 @@ int native_offload_add(const char *spec) {
         fprintf(stderr, "native_offload: too many entries (max %d)\n", NATIVE_OFFLOAD_MAX);
         return -1;
     }
-
-    // Resolve dylib path on first call
-    if (offload_count == 0)
-        resolve_dylib_path();
 
     const char *eq = strchr(spec, '=');
     char *guest_name, *native_path;
@@ -241,38 +206,39 @@ const char *native_offload_lookup(const char *guest_path) {
 
 // --- Shared helpers ---
 
-extern struct mount *g_fakefs_mount;
-
-// Get the root mount source path (works for both realfs and fakefs)
-static const char *get_root_source(void) {
-    if (g_fakefs_mount && g_fakefs_mount->source)
-        return g_fakefs_mount->source;
-    // realfs: get source from the root fd's mount
-    if (current->fs && current->fs->root && current->fs->root->mount)
-        return current->fs->root->mount->source;
-    return NULL;
+// The source of the mount a guest path is under: the host directory it
+// lives in, for the root and for bind mounts alike. Takes a reference to
+// current's root so the table can be read without holding its lock.
+static struct mount *mount_for_guest_path(const char *guest_path) {
+    if (!current->fs || !current->fs->root || !current->fs->root->mount)
+        return NULL;
+    char path[MAX_PATH];
+    if (strlcpy(path, guest_path, sizeof(path)) >= sizeof(path))
+        return NULL;
+    struct mount *root = current->fs->root->mount;
+    mount_retain(root);
+    struct mount *mount = find_mount_and_trim_path(path);
+    mount_release(root);
+    if (mount->fs != &realfs && mount->fs != &hostfs) {
+        mount_release(mount);
+        return NULL;
+    }
+    return mount;
 }
 
-// Translate a guest absolute path to the real host path, honoring bind
-// mounts. iSH bind-mounts guest directories (e.g. /var/minis/workspace) to
-// real host locations outside the fakefs data/ tree; native offload
-// handlers that execute on the host must follow those bind mounts, or
-// they'll read/write the wrong files and the guest will see a ghost
-// filesystem divergence. Falls back to fakefs->source + guest_path when
-// no bind-mount rule matches. Returns true on success.
+// Translate a guest absolute path to the host path behind it: through a
+// bind mount when one covers it, else below the root's source. Native
+// offload handlers that execute on the host must follow this, or they
+// read and write the wrong files. Returns true on success.
 static bool build_host_path_for_guest(const char *guest_path,
                                       char *out, size_t out_size) {
-    if (!guest_path || !out || out_size == 0) return false;
-    // 1) bind-mount wins: /var/minis/... → /Users/.../Library/MinisChat/...
-    if (guest_path[0] == '/' &&
-        fakefs_bind_mount_translate_path(guest_path, out, out_size))
-        return true;
-    // 2) fall back to fakefs source directory
-    const char *root = get_root_source();
-    if (!root) return false;
-    const char *rel = guest_path;
-    if (rel[0] == '/') rel++;
-    int n = snprintf(out, out_size, "%s/%s", root, rel);
+    if (!guest_path || !out || out_size == 0 || guest_path[0] != '/') return false;
+    struct mount *mount = mount_for_guest_path(guest_path);
+    if (!mount) return false;
+    const char *rel = guest_path + strlen(mount->point);
+    while (*rel == '/') rel++;
+    int n = snprintf(out, out_size, "%s/%s", mount->source, rel);
+    mount_release(mount);
     return n > 0 && (size_t)n < out_size;
 }
 
@@ -332,22 +298,6 @@ static char **build_native_envp(const char *packed_envp) {
         p += strlen(p) + 1;
     }
 
-    // Inject DYLD_INSERT_LIBRARIES + FAKEFS_ROOT for path redirection.
-    // Both fakefs and realfs need this: guest absolute paths must be
-    // redirected to the rootfs directory on host.
-    const char *root_source = get_root_source();
-    if (root_source && dylib_found) {
-        char buf[PATH_MAX + 32];
-        snprintf(buf, sizeof(buf), "DYLD_INSERT_LIBRARIES=%s", dylib_path);
-        envp[j] = strdup(buf);
-        if (!envp[j]) { native_free_string_array(envp); return NULL; }
-        j++;
-        snprintf(buf, sizeof(buf), "FAKEFS_ROOT=%s", root_source);
-        envp[j] = strdup(buf);
-        if (!envp[j]) { native_free_string_array(envp); return NULL; }
-        j++;
-    }
-
     envp[j] = NULL;
     return envp;
 }
@@ -376,114 +326,6 @@ bool native_offload_forward_signal(struct task *task, int sig) {
     return true;
 }
 
-// --- Post-exec: scan for new files and register in fakefs DB ---
-// Since the dylib redirects all paths transparently, we don't know exactly
-// which files were created. We scan directories mentioned in argv for any
-// files not yet in the DB.
-
-static void register_file_if_new(struct fakefs_db *fs, const char *guest_path,
-                                 const char *host_path) {
-    struct stat st;
-    if (stat(host_path, &st) != 0)
-        return;
-    if (!S_ISREG(st.st_mode))
-        return;
-
-    db_begin_write(fs);
-    inode_t existing = path_get_inode(fs, guest_path);
-    if (existing != 0) {
-        db_commit(fs);
-        return;
-    }
-
-    struct ish_stat ishstat = {
-        .mode = S_IFREG | (st.st_mode & 0777),
-        .uid  = current->euid,
-        .gid  = current->egid,
-        .rdev = 0,
-    };
-    path_create(fs, guest_path, &ishstat);
-    db_commit(fs);
-    printk("native_offload: registered %s in fakefs\n", guest_path);
-}
-
-// Scan a single directory (non-recursive) for unregistered files
-static void scan_dir_for_new_files(struct fakefs_db *fs, const char *guest_dir) {
-    if (!g_fakefs_mount || !g_fakefs_mount->source)
-        return;
-
-    // Follow bind mounts: guest_dir may live under a bind-mounted prefix
-    // whose real content is outside the fakefs data/ tree.
-    char host_dir[PATH_MAX];
-    if (!build_host_path_for_guest(guest_dir, host_dir, sizeof(host_dir)))
-        return;
-
-    DIR *d = opendir(host_dir);
-    if (!d) return;
-
-    struct dirent *ent;
-    while ((ent = readdir(d)) != NULL) {
-        if (ent->d_name[0] == '.') continue; // skip . and ..
-        if (ent->d_type != DT_REG && ent->d_type != DT_UNKNOWN) continue;
-
-        char host_path[PATH_MAX], guest_path[PATH_MAX];
-        snprintf(host_path, sizeof(host_path), "%s/%s", host_dir, ent->d_name);
-        snprintf(guest_path, sizeof(guest_path), "%s/%s", guest_dir, ent->d_name);
-        register_file_if_new(fs, guest_path, host_path);
-    }
-    closedir(d);
-}
-
-// Get guest CWD path (thread-local legacy scan buffer or NULL)
-static const char *get_guest_cwd(void) {
-    if (!current->fs || !current->fs->pwd)
-        return NULL;
-    static __thread char guest_cwd[MAX_PATH];
-    int err = current->fs->pwd->mount->fs->getpath(current->fs->pwd, guest_cwd);
-    if (err < 0) return NULL;
-    return guest_cwd;
-}
-
-// Extract directories from argv that might contain new output files,
-// plus always scan CWD (native processes often write to CWD with relative paths).
-static void register_new_files(size_t argc, const char *packed_argv) {
-    if (!g_fakefs_mount) return;
-    struct fakefs_db *fs = &g_fakefs_mount->fakefs;
-
-    // Always scan CWD — native processes commonly write to CWD via relative paths
-    // (e.g., yt-dlp calls ffmpeg with relative output filename)
-    const char *guest_cwd = get_guest_cwd();
-    if (guest_cwd)
-        scan_dir_for_new_files(fs, guest_cwd);
-
-    const char *p = packed_argv;
-    p += strlen(p) + 1; // skip argv[0]
-
-    for (size_t i = 1; i < argc; i++) {
-        if ((p[0] == '/' || (p[0] == '.' && p[1] == '/')) && !strstr(p, "://")) {
-            // It's a path — check both as file and scan its parent dir.
-            // Use bind-mount-aware translation so we register the file at
-            // the real host location the handler actually wrote to.
-            char host_path[PATH_MAX];
-            if (build_host_path_for_guest(p, host_path, sizeof(host_path)))
-                register_file_if_new(fs, p, host_path);
-
-            // Also scan parent directory for pattern-generated files
-            char parent[PATH_MAX];
-            strncpy(parent, p, sizeof(parent) - 1);
-            parent[sizeof(parent) - 1] = '\0';
-            char *slash = strrchr(parent, '/');
-            if (slash && slash != parent) {
-                *slash = '\0';
-                // Skip if same as CWD (already scanned)
-                if (!guest_cwd || strcmp(parent, guest_cwd) != 0)
-                    scan_dir_for_new_files(fs, parent);
-            }
-        }
-        p += strlen(p) + 1;
-    }
-}
-
 // --- CWD resolution ---
 
 static char *get_host_cwd(int *error) {
@@ -497,21 +339,11 @@ static char *get_host_cwd(int *error) {
     char *host_cwd = malloc(PATH_MAX);
     if (!host_cwd) { *error = _ENOMEM; return NULL; }
 
-    // Handle empty guest cwd ("/" after stripping leading slash) by falling
-    // back directly to the fakefs source — bind-mount translation is only
-    // meaningful for subpaths of a mounted prefix.
-    if (guest_cwd[0] == '\0' || (guest_cwd[0] == '/' && guest_cwd[1] == '\0')) {
-        const char *root = get_root_source();
-        if (!root) { free(host_cwd); return NULL; }
-        if (snprintf(host_cwd, PATH_MAX, "%s", root) >= PATH_MAX) {
-            *error = _ENAMETOOLONG; free(host_cwd); return NULL;
-        }
-        *error = 0;
-        return host_cwd;
-    }
-
+    // "/" is the root's source itself
+    if (guest_cwd[0] == '\0')
+        strlcpy(guest_cwd, "/", MAX_PATH);
     if (!build_host_path_for_guest(guest_cwd, host_cwd, PATH_MAX)) {
-        *error = _ENAMETOOLONG;
+        *error = _ENOENT;
         free(host_cwd);
         return NULL;
     }
@@ -680,7 +512,9 @@ static int exec_handler(native_handler_func handler, const char *guest_file,
     (void)envp;
     if (!handler || !guest_file || !argv || argc == 0 || argc > INT_MAX ||
             argc > SIZE_MAX / sizeof(char *) - 1) return _EINVAL;
-    const char *root_source = get_root_source();
+    struct mount *root_mount = mount_for_guest_path("/");
+    if (root_mount)
+        mount_release(root_mount);
     char **handler_argv = calloc(argc + 1, sizeof(char *));
     if (!handler_argv) return _ENOMEM;
     struct fd *stdio[3] = {0};
@@ -693,7 +527,7 @@ static int exec_handler(native_handler_func handler, const char *guest_file,
     int err = _ENOMEM;
     const char *p = argv;
     for (size_t i = 0; i < argc; i++) {
-        if (root_source && p[0] == '/' && !strstr(p, "://")) {
+        if (root_mount && p[0] == '/' && !strstr(p, "://")) {
             char host_path[PATH_MAX];
             if (!build_host_path_for_guest(p, host_path, sizeof(host_path))) {
                 err = _ENAMETOOLONG;
@@ -738,7 +572,6 @@ static int exec_handler(native_handler_func handler, const char *guest_file,
     free(host_cwd);
     for (unsigned i = 0; i < 3; i++) if (stdio[i]) fd_close(stdio[i]);
     native_free_string_array(handler_argv);
-    register_new_files(argc, argv);
     do_exit((ret & 0xff) << 8);
     __builtin_unreachable();
 
@@ -900,7 +733,6 @@ static int exec_posix_spawn(const char *native_path, const char *guest_file,
     for (unsigned i = 0; i < 3; i++) if (stdio[i]) fd_close(stdio[i]);
     int exit_code = WIFEXITED(status) ? WEXITSTATUS(status) << 8 :
         WIFSIGNALED(status) ? WTERMSIG(status) : 1 << 8;
-    register_new_files(argc, argv);
     current->is_native_proxy = false;
     current->native_pid = 0;
     do_exit(exit_code);

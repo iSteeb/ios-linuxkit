@@ -57,8 +57,7 @@ threads = dependency('threads')
 librt = cc.find_library('rt', required: false)
 libm = cc.find_library('m', required: false)
 libdl = cc.find_library('dl', required: false)
-sqlite3 = cc.find_library('sqlite3')
-dependencies = [librt, libm, libdl, threads, sqlite3]
+dependencies = [librt, libm, libdl, threads]
 
 subdir('vdso/arm64')
 vdso_inc = include_directories('vdso/arm64')
@@ -95,11 +94,6 @@ if ish_jit
     emu_src += 'asbestos/guest-arm64/jit.c'
 endif
 libish_emu = library('ish_emu', emu_src, include_directories: includes)
-
-libfakefs = library('fakefs',
-    ['fs/fake-db.c', 'fs/fake-migrate.c', 'fs/fake-rebuild.c'],
-    include_directories: includes,
-    dependencies: sqlite3)
 
 subdir('deps')
 
@@ -157,7 +151,6 @@ if get_option('kernel') == 'ish'
         'fs/generic.c',
         'fs/path.c',
         'fs/real.c',
-        'fs/fake.c',
         'fs/hostfs.c',
 
         'fs/proc.c',
@@ -198,7 +191,7 @@ if get_option('kernel') == 'ish'
     libish = library('ish', src,
         include_directories: includes)
     ish = declare_dependency(
-        link_with: [libish, libish_emu, libfakefs],
+        link_with: [libish, libish_emu],
         dependencies: dependencies,
         # Shared fault recovery checks fields against the generated assembly ABI.
         sources: offsets,

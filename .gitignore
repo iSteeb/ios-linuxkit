@@ -6,8 +6,8 @@ xcuserdata/
 
 cross-*.txt
 root.tar.gz
-alpine-*-fakefs/
-debian-*-fakefs/
+alpine-*-hostfs/
+debian-*-hostfs/
 
 node_modules
 __pycache__/
@@ -28,3 +28,4 @@ e2e_out/
 # Legacy bench scripts (replaced by benchmark/)
 bench/
 xvnc.jsonl
+alpine-*-fakefs/

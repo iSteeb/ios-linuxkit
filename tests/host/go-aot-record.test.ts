@@ -11,7 +11,7 @@ test.skipIf(!recorder || !root).each([
     const stage = mkdtempSync(join(tmpdir(), 'go-aot-exact-'));
     try {
         const record = join(stage, 'go.jsonl');
-        const run = Bun.spawnSync([resolve(recorder!), '-f', resolve(root!), '/bin/sh', '-ec',
+        const run = Bun.spawnSync([resolve(recorder!), '-h', resolve(root!), '/bin/sh', '-ec',
             '/usr/lib/go/bin/go version; printf "package probe\\n" | /usr/lib/go/bin/gofmt'], {
             env: { ...process.env, ISH_JIT: '1', ISH_JIT_PIC: '1',
                 ISH_JIT_RECORD: record, ISH_JIT_RECORD_MOD: '/usr/lib/go/bin/go',

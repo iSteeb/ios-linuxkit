@@ -17,7 +17,7 @@ for (const [name, marker, count] of [
         expect(oracle.stderr.toString()).toBe('');
         const fixture = join(stage, 'oracle.json');
         writeFileSync(fixture, oracle.stdout);
-        const run = Bun.spawnSync([resolve(ish!), '-f', resolve(root!), '/usr/bin/env',
+        const run = Bun.spawnSync([resolve(ish!), '-h', resolve(root!), '/usr/bin/env',
             'BUN_JSC_useJIT=0', 'BUN_JSC_numberOfGCMarkers=1', 'BUN_JSC_useConcurrentGC=0',
             '/usr/local/bin/bun', '/mnt/crypto-script', '/mnt/crypto-oracle'], {
             env: { ...process.env, ISH_JIT: '0',

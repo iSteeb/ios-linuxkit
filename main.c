@@ -38,8 +38,6 @@ extern __thread volatile int jit_crash_count;
 extern volatile bool g_trace_highbits;
 extern volatile bool g_trace_faults;
 
-int fakefs_bind_mount(const char *linux_path, const char *host_path, bool read_only);
-
 // Assembly trampoline: returns INT_JIT_CRASH via fiber_exit (defined in entry.S)
 extern void jit_crash_trampoline(void);
 
@@ -153,6 +151,9 @@ static void ensure_guest_runtime_dirs(void) {
         fprintf(stderr, "init: failed to chmod /dev/shm: %s\n", strerror(-err));
 }
 
+// ISH_BIND_MOUNTS=/guest/path=/host/path[:ro],... puts host directories in the
+// guest before it starts. A host directory is a realfs mount; the kernel has no
+// read-only mounts, so :ro is only reported.
 static void apply_env_bind_mounts(void) {
     const char *spec = getenv("ISH_BIND_MOUNTS");
     if (spec == NULL || spec[0] == '\0')
@@ -194,10 +195,12 @@ static void apply_env_bind_mounts(void) {
             continue;
         }
 
-        int err = fakefs_bind_mount(linux_path, host_path, read_only);
+        if (read_only)
+            fprintf(stderr, "ISH_BIND_MOUNTS: read-only is not enforced for %s\n", linux_path);
+        int err = do_mount(&realfs, host_path, linux_path, "", 0);
         if (err < 0)
-            fprintf(stderr, "ISH_BIND_MOUNTS: failed to bind %s=%s%s: %s\n",
-                    linux_path, host_path, read_only ? ":ro" : ":rw", strerror(-err));
+            fprintf(stderr, "ISH_BIND_MOUNTS: failed to bind %s=%s: %s\n",
+                    linux_path, host_path, strerror(-err));
     }
 
     free(copy);

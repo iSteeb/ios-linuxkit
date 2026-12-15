@@ -8,7 +8,7 @@
 // every sleep <= 1 ms was turned into a yield.
 //
 // Build: aarch64-linux-musl-gcc -static -O0 -o subms regress_subms_wait.c
-// Run:   ish -f <rootfs> /bin/sh -c 'cat >/tmp/subms; chmod +x /tmp/subms; /tmp/subms' < subms
+// Run:   ish -h <rootfs> /bin/sh -c 'cat >/tmp/subms; chmod +x /tmp/subms; /tmp/subms' < subms
 // Exit 0 when every case passes.
 #define _GNU_SOURCE
 #include <errno.h>

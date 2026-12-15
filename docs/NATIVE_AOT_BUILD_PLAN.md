@@ -39,7 +39,7 @@ Install the system packages:
 
 ```sh
 sudo apt install clang make meson ninja-build pkg-config git curl file tar \
-  python3 binutils coreutils util-linux gdb libsqlite3-dev libarchive-dev
+  python3 binutils coreutils util-linux gdb libarchive-dev
 ```
 
 Install [Bun](https://bun.sh/docs/installation) separately. Python runs the
@@ -72,7 +72,7 @@ revision. Choose new paths; do not overwrite an installed userland.
 set -eu
 WORK="$HOME/ish-aot-selected"
 mkdir "$WORK"
-ROOT="$WORK/training-fakefs"
+ROOT="$WORK/training-hostfs"
 RECORDINGS="$WORK/recordings"
 GADGET_BUILD="$PWD/build-arm64-gadget"
 G="$GADGET_BUILD/ish"
@@ -80,7 +80,7 @@ R="$PWD/build-arm64-recorder/ish"
 ARCHIVE="$WORK/alpine-minirootfs-3.24.2-aarch64.tar.gz"
 curl -fL https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/aarch64/alpine-minirootfs-3.24.2-aarch64.tar.gz -o "$ARCHIVE"
 printf '%s  %s\n' 9bf70a7f18ea44094cbb5f70c58f9af129c8214745743db0e68e5502cc2ce773 "$ARCHIVE" | sha256sum -c -
-"$GADGET_BUILD/tools/fakefsify" "$ARCHIVE" "$ROOT"
+"$GADGET_BUILD/tools/hostfsify" "$ARCHIVE" "$ROOT"
 ```
 
 Configure a reachable guest DNS resolver and install the training packages:

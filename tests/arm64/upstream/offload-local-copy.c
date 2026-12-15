@@ -11,10 +11,10 @@
 #include "kernel/calls.h"
 #include "kernel/native_offload_internal.h"
 #include "fs/real.h"
+#include "fs/hostfs.h"
 #include "fs/path.h"
 #include "fs/inode.h"
 #define ISH_INTERNAL
-#include "fs/fake.h"
 #undef ISH_INTERNAL
 #include "handlers/local-copy.h"
 static const char *mode;
@@ -206,7 +206,7 @@ static void contents(const char *path,const char *expected_data,size_t size) {
 int main(int argc,char **argv) {
     assert(argc==4); mode=argv[3];
     assert(native_offload_add_cooperative_handler("local-copy",callback)==0);
-    const struct fs_ops *fs=!strcmp(argv[1],"fake")?&fakefs:&realfs;
+    const struct fs_ops *fs=!strcmp(argv[1],"hostfs")?&hostfs:&realfs;
     assert(mount_root(fs,argv[2])==0 && become_first_process()==0); owner=current; owner->thread=pthread_self();
     struct fd *cwd=generic_open("/a",O_RDONLY_|O_DIRECTORY_,0); assert(!IS_ERR(cwd)); fs_chdir(current->fs,cwd);
     current->fs->umask=0077;
@@ -223,7 +223,7 @@ int main(int argc,char **argv) {
     if(!strcmp(mode,"missing")) source="missing";
     if(!strcmp(mode,"mounted")) destination="/mounted/output";
     if(!strcmp(mode,"bind-alloc")) {
-        if(fs==&fakefs) { assert(fakefs_bind_mount("/bound",mounted,false)==0); source="/bound/input"; }
+        if(fs==&hostfs) { assert(do_mount(&realfs,mounted,"/bound","",0)==0); source="/bound/input"; }
         else source="/mounted/input";
     }
     if(!strcmp(mode,"umask")) current->fs->umask=0777;

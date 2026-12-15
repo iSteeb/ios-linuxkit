@@ -36,7 +36,7 @@ Run the focused fixture and the relevant broad check. For most runtime changes:
 ```sh
 CC=clang make build-arm64-linux-all
 make test-arm64-runtime-coverage \
-  ROOTFS_LANES="alpine=$PWD/alpine-arm64-fakefs" \
+  ROOTFS_LANES="alpine=$PWD/alpine-arm64-hostfs" \
   REPORT_DIR=/workspace/tmp \
   TIMEOUT_S=180 \
   INSTALL_TIMEOUT_S=1200

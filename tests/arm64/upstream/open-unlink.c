@@ -1,11 +1,11 @@
 // [T-ish-openat-inode-early-ref] A successful open() must yield a working fd
 // even when another process is unlinking and recreating that very path
-// concurrently: fstat() on it must succeed (Linux keeps the inode alive; fakefs
+// concurrently: fstat() on it must succeed (Linux keeps the inode alive; a filesystem
 // must keep its metadata row until the last close). This is the interleaving
 // the 2019 inodes_lock fix (d57b6d26) guards, re-run at high rate.
 //
 // Build for the guest (static): aarch64-linux-musl-gcc -static -O0 -o race regress_open_unlink_race.c
-// Run inside iSH:              ish -f <rootfs> /bin/sh -c 'cat >/tmp/race; chmod +x /tmp/race; /tmp/race' < race
+// Run inside iSH:              ish -h <rootfs> /bin/sh -c 'cat >/tmp/race; chmod +x /tmp/race; /tmp/race' < race
 // Exit 0 when every worker saw only clean opens; 1 otherwise.
 #define _GNU_SOURCE
 #include <errno.h>
@@ -17,7 +17,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-// Independent emulator instances must not race through fakefs metadata owned
+// Independent emulator instances must not race through filesystem metadata owned
 // by another test invocation. Each run still has eight contending workers.
 static char path[128];
 #define PATH path

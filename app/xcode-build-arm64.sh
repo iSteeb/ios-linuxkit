@@ -10,7 +10,7 @@ cd "$MESON_BUILD_DIR"
 "$SRCROOT/app/xcode-ninja.sh" $NINJA_TARGETS
 
 mkdir -p "$CONFIGURATION_BUILD_DIR"
-for library in libish.a libish_emu.a libfakefs.a; do
+for library in libish.a libish_emu.a; do
     test -f "$MESON_BUILD_DIR/$library"
     ln -sf "$MESON_BUILD_DIR/$library" "$CONFIGURATION_BUILD_DIR/$library"
 done

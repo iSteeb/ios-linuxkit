@@ -8,8 +8,8 @@
 #include "kernel/calls.h"
 #include "kernel/native_offload.h"
 #include "fs/real.h"
+#include "fs/hostfs.h"
 #define ISH_INTERNAL
-#include "fs/fake.h"
 #undef ISH_INTERNAL
 #include "fs/path.h"
 static unsigned fail_at, allocation;
@@ -56,7 +56,7 @@ static void *worker(void *argument) {
 struct task *test_owner;
 int main(int argc,char **argv) {
     assert(argc==3);
-    const struct fs_ops *fs=!strcmp(argv[1],"fake")?&fakefs:&realfs;
+    const struct fs_ops *fs=!strcmp(argv[1],"hostfs")?&hostfs:&realfs;
     assert(mount_root(fs,argv[2])==0 && become_first_process()==0);
     test_owner=current;
     char before[4096],after[4096]; assert(getcwd(before,sizeof(before)));

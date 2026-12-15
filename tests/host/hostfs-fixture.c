@@ -317,7 +317,7 @@ int main(void) {
     CHECK("a file nobody can read, owned by someone else", chown("/t/secret2", 1000, 1000) == 0
           && chmod("/t/secret2", 0000) == 0);
     CHECK("stat of it still works", lstat("/t/secret2", &st) == 0 && st.st_mode == (S_IFREG | 0000) && st.st_uid == 1000);
-    // Guest root is not held to permission bits, here as in fakefs.
+    // Guest root is not held to permission bits, as before.
     fd = open("/t/secret2", O_RDONLY);
     CHECK("root reads a file nobody can read", fd >= 0 && fstat(fd, &st) == 0 && st.st_uid == 1000
           && st.st_mode == (S_IFREG | 0000));
@@ -494,20 +494,42 @@ int main(void) {
           && st.st_nlink == 2 && file_is("/t/c", "mapped"));
     CHECK("unlink", unlink("/t/b") == 0 && lstat("/t/c", &st) == 0 && st.st_nlink == 1);
 
-    // Case: the volume is case-insensitive, Linux is not
+    // Case: on APFS the volume is case-insensitive and Linux is not; on a Linux
+    // host the volume is case-sensitive too, and hostfs then simply is Linux.
+    fd = open("/t/Caseprobe", O_CREAT | O_EXCL | O_WRONLY, 0644);
+    int fd_case = fd >= 0 ? open("/t/caseprobe", O_CREAT | O_EXCL | O_WRONLY, 0644) : -1;
+    int case_insensitive = fd >= 0 && fd_case < 0 && errno == EEXIST;
+    if (fd >= 0)
+        close(fd);
+    if (fd_case >= 0)
+        close(fd_case);
+    unlink("/t/Caseprobe");
+    unlink("/t/caseprobe");
+
     fd = open("/t/Makefile", O_CREAT | O_EXCL | O_WRONLY, 0644);
     if (fd >= 0)
         close(fd);
     CHECK("creat Makefile", fd >= 0 && mode_is("/t/Makefile", S_IFREG | 0644));
-    EXPECT_ERRNO("creat makefile next to Makefile", open("/t/makefile", O_CREAT | O_EXCL | O_WRONLY, 0644), EEXIST);
+    if (case_insensitive) {
+        EXPECT_ERRNO("creat makefile next to Makefile", open("/t/makefile", O_CREAT | O_EXCL | O_WRONLY, 0644), EEXIST);
+    } else {
+        fd = open("/t/makefile", O_CREAT | O_EXCL | O_WRONLY, 0644);
+        CHECK("creat makefile next to Makefile on a case-sensitive volume", fd >= 0);
+        if (fd >= 0)
+            close(fd);
+        CHECK("both spellings are listed", entry_of("/t", "Makefile", NULL, NULL) == 0
+              && entry_of("/t", "makefile", NULL, NULL) == 0);
+        unlink("/t/makefile");
+    }
     EXPECT_ERRNO("stat MAKEFILE", stat("/t/MAKEFILE", &st), ENOENT);
     EXPECT_ERRNO("open MAKEFILE", open("/t/MAKEFILE", O_RDONLY), ENOENT);
     CHECK("access Makefile", access("/t/Makefile", R_OK) == 0);
     {
         unsigned char type = 0;
         CHECK("readdir spells it Makefile", entry_of("/t", "Makefile", &type, NULL) == 0 && type == DT_REG);
-        CHECK("readdir has no other spelling", entry_of("/t", "makefile", NULL, NULL) < 0
-              && entry_of("/t", "MAKEFILE", NULL, NULL) < 0);
+        if (case_insensitive)
+            CHECK("readdir has no other spelling", entry_of("/t", "makefile", NULL, NULL) < 0
+                  && entry_of("/t", "MAKEFILE", NULL, NULL) < 0);
     }
     CHECK("rename to the same name in another case", rename("/t/Makefile", "/t/MAKEFILE") == 0
           && mode_is("/t/MAKEFILE", S_IFREG | 0644));
@@ -518,8 +540,14 @@ int main(void) {
     fd = open("/t/x2", O_CREAT | O_EXCL | O_WRONLY, 0644);
     if (fd >= 0)
         close(fd);
-    EXPECT_ERRNO("rename X1 -> X2 does not replace x2", rename("/t/X1", "/t/X2"), EEXIST);
-    CHECK("both survive the refused rename", mode_is("/t/X1", S_IFREG | 0644) && mode_is("/t/x2", S_IFREG | 0644));
+    if (case_insensitive) {
+        EXPECT_ERRNO("rename X1 -> X2 does not replace x2", rename("/t/X1", "/t/X2"), EEXIST);
+        CHECK("both survive the refused rename", mode_is("/t/X1", S_IFREG | 0644) && mode_is("/t/x2", S_IFREG | 0644));
+    } else {
+        CHECK("rename X1 -> X2 on a case-sensitive volume", rename("/t/X1", "/t/X2") == 0
+              && access("/t/X1", F_OK) < 0 && mode_is("/t/X2", S_IFREG | 0644));
+        unlink("/t/X2");
+    }
     CHECK("mkdir Dir", mkdir("/t/Dir", 0755) == 0 && (fd = open("/t/Dir/File", O_CREAT | O_WRONLY, 0644)) >= 0);
     if (fd >= 0)
         close(fd);

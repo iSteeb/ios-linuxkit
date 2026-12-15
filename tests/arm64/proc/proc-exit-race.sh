@@ -14,7 +14,7 @@ done
 command -v cat >/dev/null
 command -v mktemp >/dev/null
 [ -x /bin/true ]
-# Do not silently drop the ps workload on a minimal fakefs.
+# Do not silently drop the ps workload on a minimal rootfs.
 ps_mode=plain
 if [ -n "${PROC_RACE_PS:-}" ]; then
     ps_bin=$PROC_RACE_PS

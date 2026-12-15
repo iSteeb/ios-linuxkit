@@ -14,7 +14,7 @@ enforced:
 
 | Tier | What it is | Rule |
 |---|---|---|
-| 0 | Universal engine/kernel performance: block cache, TLB, prechain, syscall fast paths, fakefs pragmas, native crypto-instruction gadgets (AESE, SHA\*, EOR3, PMULL, TBL/TBX) | Benefits every guest binary, every version. Always allowed in the default app. |
+| 0 | Universal engine/kernel performance: block cache, TLB, prechain, syscall fast paths, native crypto-instruction gadgets (AESE, SHA\*, EOR3, PMULL, TBL/TBX) | Benefits every guest binary, every version. Always allowed in the default app. |
 | 1 | Behavior-keyed coercion at `execve`: env vars (`PYTHONMALLOC`, `GODEBUG` merge, `GOMAXPROCS`, `JSC_*`/`BUN_JSC_*`), Node argv flags (`--jitless` …), existence-gated polyfills | Must be keyed on runtime *family/behavior*, never a version; must have an escape hatch; must tolerate bystanders (a non-matching program ignores it). |
 | 2 | Version-pinned payload: AOT pre-translated images (musl/BusyBox/Bun/Go) recorded from checksum-pinned upstream artifacts | **Never in the default app.** Lives only in the opt-in `iSH-ARM64-AOT-Bootstrap` target (separate bundle id). Runtime matching degrades gracefully (exact → family/content-hash → interpreter); package upgrades simply fall back to the interpreter ("unmatched code uses the interpreter; do not overwrite user files to force a match"). |
 | 3 | Native offload by exec name (ffmpeg/ffprobe) | Exact system paths only ("do not replace arbitrary user binaries by basename"), shebang scripts fall through, `NO_OFFLOAD=1`/`MINIS_NO_FFMPEG_OFFLOAD=1` opt-out, no production cooperative handler without a bounded-cancellation contract (see `docs/NATIVE_OFFLOAD.md`). |
@@ -48,12 +48,11 @@ with unrestricted `apk`.
 
 ## Decisions with measurements
 
-- **`PYTHONDONTWRITEBYTECODE=1` stays.** Measured on the fakefs guest root
+- **`PYTHONDONTWRITEBYTECODE=1` stays.** Measured on the SQLite-backed guest root of the time
   (the iPhone configuration): 8× stdlib import storm with forced recompile
   ≈ 16.7 s wall vs ≈ 17.2 s with a *warm* `.pyc` cache (154 files present).
-  Reading + unmarshaling pyc through the sqlite-backed fakefs costs more
-  than recompiling in-memory. Revisit only if the fakefs read path gets
-  significantly faster.
+  Reading + unmarshaling pyc through the SQLite-backed filesystem of the
+  time cost more than recompiling in-memory; not re-measured on hostfs.
 - **AOT stays a lane, not the product.** See `docs/reports/` — no break-even
   at ≤64 work units, Python regresses ~14 %, and the on-device bash/ble spike
   was 30 % *slower* with 75 % image hit rate (2026-11-22).

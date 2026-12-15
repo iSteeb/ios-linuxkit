@@ -20,8 +20,6 @@
 #include "fs/dev.h"
 #include "fs/devices.h"
 #include "fs/real.h"
-#define ISH_INTERNAL
-#include "fs/fake.h"
 #include "fs/tty.h"
 #include "platform/platform.h"
 #include "util/fchdir.h"
@@ -150,7 +148,7 @@ int realfs_fstat(struct fd *fd, struct statbuf *fake_stat) {
         return errno_map();
     copy_stat(fake_stat, &real_stat);
 
-    // For fakefs/rootfs images we often ship placeholder regular files under
+    // For rootfs images we often ship placeholder regular files under
     // /dev rather than real device nodes. Preserve the Linux-visible device
     // semantics by reclassifying well-known device paths on fstat(), just like
     // realfs_stat() already does for path-based lookup.
@@ -425,26 +423,11 @@ int realfs_getpath(struct fd *fd, char *buf) {
     if (err < 0)
         return err;
 
-    /* For bind-mounted dirs, F_GETPATH resolves symlinks and returns the
-     * host persistent path (e.g. /Users/.../MinisChat/minis/<sid>/attachments).
-     * This won't start with mount->source, so the normal prefix strip fails.
-     * Detect and translate back to the Linux path. */
-    char linux_path[MAX_PATH];
-    if (fakefs_bind_mount_resolve_path(buf, linux_path, sizeof(linux_path))) {
-        if (strstr(buf, "minis") != NULL)
-            fprintf(stderr, "realfs_getpath: bind_mount_resolve OK: \"%s\" -> \"%s\"\n", buf, linux_path);
-        strlcpy(buf, linux_path, MAX_PATH);
-        return 0;
-    }
-    if (strstr(buf, "minis") != NULL)
-        fprintf(stderr, "realfs_getpath: bind_mount_resolve MISS: F_GETPATH=\"%s\" source=\"%s\"\n", buf, fd->mount->source);
-
     if (strcmp(fd->mount->source, "/") != 0 || strcmp(buf, "/") == 0) {
         size_t source_len = strlen(fd->mount->source);
         /* Verify buf actually starts with mount->source before stripping.
-         * F_GETPATH resolves symlinks, so bind-mounted paths may point outside
-         * mount->source when the bind mount table has been cleared (e.g. after
-         * app restart before mountMinis re-registers the mounts). */
+         * F_GETPATH resolves symlinks, so a bind-mounted path may point outside
+         * mount->source (e.g. a /var -> /private/var alias). */
         if (strncmp(buf, fd->mount->source, source_len) == 0) {
             memmove(buf, buf + source_len, MAX_PATH - source_len);
         } else if (strncmp(fd->mount->source, "/var/", 5) == 0 &&
@@ -454,8 +437,8 @@ int realfs_getpath(struct fd *fd, char *buf) {
              * Strip /private prefix + mount->source from buf. */
             memmove(buf, buf + 8 + source_len, MAX_PATH - 8 - source_len);
         } else {
-            /* Path is outside mount source (stale bind mount symlink resolved
-             * by F_GETPATH). Return root as a safe fallback. */
+            /* Path is outside the mount source (a symlink elsewhere resolved by
+             * F_GETPATH). Return the root as a safe fallback. */
             strcpy(buf, "/");
         }
     }

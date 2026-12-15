@@ -10,7 +10,7 @@ test.skipIf(!ish || !root)('fatal guest signals retain wait status and do not te
         echo signal-$sig-status-$status
     done
     echo GUEST_FATAL_STATUS_OK`;
-    const result = Bun.spawnSync([resolve(ish!), '-f', resolve(root!), '/bin/sh', '-c', command], {
+    const result = Bun.spawnSync([resolve(ish!), '-h', resolve(root!), '/bin/sh', '-c', command], {
         env: { ...process.env, ISH_JIT: '0' }, timeout: 30000,
     });
     expect(result.exitCode).toBe(0);

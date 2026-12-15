@@ -12,6 +12,7 @@ static int __path_normalize(const char *at_path, const char *path, char *out,
         assert(!(flags & N_SYMLINK_NOFOLLOW));
     else
         assert(flags & N_SYMLINK_NOFOLLOW);
+    assert(!(flags & N_SYMLINK_STOP_MAGIC) || (flags & N_SYMLINK_FOLLOW));
 
     const char *p = path;
     char *o = out;
@@ -81,6 +82,12 @@ static int __path_normalize(const char *at_path, const char *path, char *out,
             strcpy(possible_symlink, out);
             struct mount *mount = find_mount_and_trim_path(possible_symlink);
             assert(path_is_normalized(possible_symlink));
+            if ((flags & N_SYMLINK_STOP_MAGIC) && *p == '\0' && mount->fs->is_magic_link != NULL &&
+                    mount->fs->is_magic_link(mount, possible_symlink)) {
+                // out still holds the link's own path for fs_ops->open_link
+                mount_release(mount);
+                return 1;
+            }
             int res = _EINVAL;
             if (mount->fs->readlink)
                 res = mount->fs->readlink(mount, possible_symlink, c, MAX_PATH - (c - out));
@@ -154,6 +161,11 @@ static int __path_normalize(const char *at_path, const char *path, char *out,
         char parent[MAX_PATH];
         strcpy(parent, out);
         char *slash = strrchr(parent, '/');
+        // The root itself is the empty path, as everywhere else: it has no
+        // parent to check, and the caller decides what creating or removing
+        // the root means.
+        if (slash == NULL)
+            return 0;
         // The root of a mount is the empty path, as everywhere else.
         if (slash == parent)
             parent[0] = '\0';

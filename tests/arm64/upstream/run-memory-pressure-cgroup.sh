@@ -30,12 +30,12 @@ blocker() { printf 'BLOCKER: %s\nEvidence: %s\n' "$1" "$TMP" >&2; exit 77; }
 BUILD_DIR="$(cd "$BUILD_DIR" && pwd)"
 DEFS=(-DGUEST_ARM64=1 -DENGINE_ASBESTOS=1)
 if [[ -f "$BUILD_DIR/compile_commands.json" ]] && grep -q -- '-DISH_JIT=1' "$BUILD_DIR/compile_commands.json"; then DEFS+=(-DISH_JIT=1); fi
-LIBS=(-Wl,--start-group "$BUILD_DIR/libish.a" "$BUILD_DIR/libish_emu.a" "$BUILD_DIR/libfakefs.a" -Wl,--end-group -lrt -lm -ldl -lsqlite3)
+LIBS=(-Wl,--start-group "$BUILD_DIR/libish.a" "$BUILD_DIR/libish_emu.a" -Wl,--end-group -lrt -lm -ldl)
 {
     printf 'host=%s arch=%s uid=%s unit=%s reserve_mib=%s\n' "$(hostname)" "$(uname -m)" "$(id -u)" "$UNIT" "$RESERVE_MIB"
     printf 'candidate=%s builddir=%s\n' "$ISH_BIN" "$BUILD_DIR"
     printf 'link-inputs (thin archives may reference candidate object files):\n'
-    sha256sum "$BUILD_DIR/libish.a" "$BUILD_DIR/libish_emu.a" "$BUILD_DIR/libfakefs.a"
+    sha256sum "$BUILD_DIR/libish.a" "$BUILD_DIR/libish_emu.a"
     printf 'command: '; printf '%q ' "$CC" -O2 -Wall -Wextra -Werror "${DEFS[@]}" -I"$PROJECT" -I"$BUILD_DIR" -pthread "$HERE/memory-pressure-cgroup.c" "${LIBS[@]}" -o "$TMP/memory-pressure-cgroup"; printf '\n'
 } > "$TMP/build-receipt.txt"
 "$CC" -O2 -Wall -Wextra -Werror "${DEFS[@]}" -I"$PROJECT" -I"$BUILD_DIR" -pthread \
@@ -54,7 +54,7 @@ fi
 printf 'delegation_mode=%s\n' "$MODE" >> "$TMP/build-receipt.txt"
 sha256sum "$HERE/memory-pressure-cgroup.c" "$HERE/run-memory-pressure-cgroup.sh" "$TMP/memory-pressure-cgroup" >> "$TMP/build-receipt.txt"
 # Hash thin-archive members too: hashing the ar index alone is not provenance.
-for archive in "$BUILD_DIR/libish.a" "$BUILD_DIR/libish_emu.a" "$BUILD_DIR/libfakefs.a"; do
+for archive in "$BUILD_DIR/libish.a" "$BUILD_DIR/libish_emu.a"; do
     while IFS= read -r member; do
         if [[ "$member" != /* ]]; then member="$(dirname "$archive")/$member"; fi
         if [[ -f "$member" ]]; then sha256sum "$member"; fi

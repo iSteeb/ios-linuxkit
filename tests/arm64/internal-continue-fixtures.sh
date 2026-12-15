@@ -5,7 +5,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
 ISH_BIN="${ISH_BIN:-$PROJECT_DIR/build-arm64-linux/ish}"
-ROOTFS="${ROOTFS:-$PROJECT_DIR/alpine-arm64-fakefs}"
+ROOTFS="${ROOTFS:-$PROJECT_DIR/alpine-arm64-hostfs}"
 TIMEOUT_S="${TIMEOUT_S:-120}"
 REPORT_DIR="${REPORT_DIR:-/workspace/tmp}"
 STAMP="$(date +%Y%m%d-%H%M%S)"
@@ -70,7 +70,7 @@ run_host_test() {
         env_args=($env_spec)
     fi
 
-    if env "${env_args[@]}" timeout "$TIMEOUT_S" "$ISH_BIN" -f "$ROOTFS" /bin/sh -c "export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin; $cmd" >"$out" 2>&1; then
+    if env "${env_args[@]}" timeout "$TIMEOUT_S" "$ISH_BIN" -h "$ROOTFS" /bin/sh -c "export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin; $cmd" >"$out" 2>&1; then
         case "$expect_kind" in
             exact)
                 if grep -qx "$expect_text" "$out" && ! grep -q 'ARM64_FUSION_STATS' "$out"; then
@@ -121,7 +121,7 @@ source_default_off_audit() {
 push_tree() {
     local src="$1"
     local dst="$2"
-    tar -C "$src" -cf - . | timeout "$TIMEOUT_S" "$ISH_BIN" -f "$ROOTFS" /bin/sh -c "rm -rf '$dst' && mkdir -p '$dst' && tar -xf - -C '$dst'"
+    tar -C "$src" -cf - . | timeout "$TIMEOUT_S" "$ISH_BIN" -h "$ROOTFS" /bin/sh -c "rm -rf '$dst' && mkdir -p '$dst' && tar -xf - -C '$dst'"
 }
 
 write_report() {

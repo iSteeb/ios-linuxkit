@@ -11,8 +11,8 @@
 #include "kernel/calls.h"
 #include "kernel/native_offload.h"
 #include "fs/real.h"
+#include "fs/hostfs.h"
 #define ISH_INTERNAL
-#include "fs/fake.h"
 #undef ISH_INTERNAL
 #include "fs/path.h"
 static __thread jmp_buf exited;
@@ -135,7 +135,7 @@ int main(int argc,char **argv) {
     assert(native_offload_add_cooperative_handler("failed",handler)==-1);
     injecting=false; assert(!native_offload_lookup("/bin/failed"));
     assert(native_offload_add_cooperative_handler("probe",handler)==0);
-    const struct fs_ops *fs=!strcmp(argv[1],"fake") ? &fakefs : &realfs;
+    const struct fs_ops *fs=!strcmp(argv[1],"hostfs") ? &hostfs : &realfs;
     assert(mount_root(fs,argv[2])==0 && become_first_process()==0); owner=current;
     // Even a failed first launch closes the registration window before a
     // pthread can execute. Subsequent retries cannot reopen it.

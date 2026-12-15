@@ -16,10 +16,6 @@
 #include "fs/real.h"
 #include "fs/hostfs.h"
 
-
-int fakefs_bind_mount(const char *linux_path, const char *host_path, bool read_only);
-int fakefs_bind_unmount(const char *linux_path);
-
 const NSFileCoordinatorWritingOptions NSFileCoordinatorWritingForCreating = NSFileCoordinatorWritingForMerging;
 
 @interface DirectoryPicker : NSObject <UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate>
@@ -184,9 +180,7 @@ static NSString *unique_external_folder_name(NSString *baseName) {
 // for one: an external folder whose bookmark the caller has already resolved.
 static NSURL *pending_mount_url;
 
-// hostfs roots: the folder is a filesystem of its own over a directory of the
-// root. (fakefs roots keep to the symlink below, which the kernel follows for
-// them.)
+// The folder is a filesystem of its own over a directory of the root.
 static int mount_external_folder(NSString *mountPoint, NSURL *url) {
     const char *point = mountPoint.fileSystemRepresentation;
     int err = hostfs_mkdir_p(point);
@@ -208,17 +202,11 @@ static int unmount_external_folder(NSString *mountPoint) {
 }
 
 static int bind_external_folder_mount(NSString *name, NSURL *url) {
-    NSString *mountPoint = mount_point_for_external_folder_name(name);
-    if (hostfs_is_root())
-        return mount_external_folder(mountPoint, url);
-    return fakefs_bind_mount(mountPoint.fileSystemRepresentation, url.path.fileSystemRepresentation, false);
+    return mount_external_folder(mount_point_for_external_folder_name(name), url);
 }
 
 static int unbind_external_folder_mount(NSString *name) {
-    NSString *mountPoint = mount_point_for_external_folder_name(name);
-    if (hostfs_is_root())
-        return unmount_external_folder(mountPoint);
-    return fakefs_bind_unmount(mountPoint.fileSystemRepresentation);
+    return unmount_external_folder(mount_point_for_external_folder_name(name));
 }
 
 static void apply_external_folder_mounts(void) {

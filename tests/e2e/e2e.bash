@@ -48,7 +48,7 @@ while getopts "hvyf:e:" OPTION; do
     esac
 done
 
-ISH="./build/ish -f $FS"
+ISH="./build/ish -h $FS"
 
 if [ ! -d "$FS" ]; then
     if [ "$YES_MODE" = "true" ]; then
@@ -68,7 +68,7 @@ if [ ! -d "$FS" ]; then
             echo "###### Downloading Alpine"
             wget "$ALPINE_IMAGE" -O e2e_out/alpine.tar.gz
             echo "###### Unpacking Alpine"
-            ./build/tools/fakefsify e2e_out/alpine.tar.gz "$FS"
+            ./build/tools/hostfsify e2e_out/alpine.tar.gz "$FS"
             echo "###### Configuring iSH and installing base libraries"
             grep -E "^nameserver" /etc/resolv.conf | head -1 | $ISH /bin/sed -n "w /etc/resolv.conf"
             $ISH /bin/sh -c "apk update && apk add build-base python2 python3"

@@ -33,11 +33,10 @@ sudo apt install \
   curl \
   file \
   tar \
-  libsqlite3-dev \
   libarchive-dev
 ```
 
-The core binary needs POSIX threads and SQLite. Meson builds `tools/fakefsify` only when it finds libarchive.
+The core binary needs POSIX threads. Meson builds `tools/hostfsify` only when it finds libarchive.
 
 Optional SDL/VNC terminal development needs SDL2, SDL2_ttf, libvterm, libvncserver and libutil development files. `tools/meson.build` omits `ish-sdl-vnc` when any dependency is unavailable.
 
@@ -75,7 +74,7 @@ The outputs are:
 
 - `build-arm64-linux/ish` for the release build;
 - `build-arm64-linux-debug/ish` for the debug build;
-- `build-arm64-linux/tools/fakefsify` when libarchive is present.
+- `build-arm64-linux/tools/hostfsify` when libarchive is present.
 
 Equivalent first-time Meson commands are:
 
@@ -111,7 +110,7 @@ Common command-line options implemented by `xX_main_Xx.h` are:
 | Option | Meaning |
 |---|---|
 | `-r PATH` | Mount `PATH` as a realfs root. |
-| `-f PATH` | Open a fakefs root at `PATH`; the file contents live below `PATH/data`. |
+| `-h PATH` | Mount `PATH` as the root; a hostfs root is a directory tree that carries its Linux ownership and modes on the files (`fs/hostfs.c`). |
 | `-d PATH` | Set the initial guest working directory. |
 | `-c PATH` | Select the guest console path. |
 | `-n NAME=PATH` | On Darwin hosts, register a native-offload command mapping; Linux rejects it. |
@@ -126,33 +125,29 @@ startup registration, guest-VFS ownership, restricted TCP streams and the bounde
 local-copy example. Run the focused Make targets against matching build archives;
 passing them does not enable a production command or validate Darwin behaviour.
 
-## Create and run a fakefs
+## Create and run a hostfs root
 
-The rootfs URL and architecture are defined in `app/GuestARM64.xcconfig`. The current pin is Alpine 3.24.2 for AArch64:
+The rootfs URL and architecture are defined in `app/GuestARM64.xcconfig`. The current pin is Alpine 3.24.2 for AArch64. `hostfsify` imports the archive into a directory that does not exist yet, writing the Linux ownership and modes onto the files; `-h` mounts it:
 
 ```sh
 curl -fLO https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/aarch64/alpine-minirootfs-3.24.2-aarch64.tar.gz
-echo '9bf70a7f18ea44094cbb5f70c58f9af129c8214745743db0e68e5502cc2ce773  alpine-minirootfs-3.24.2-aarch64.tar.gz' | sha256sum -c -
-./build-arm64-linux/tools/fakefsify \
+./build-arm64-linux/tools/hostfsify \
   alpine-minirootfs-3.24.2-aarch64.tar.gz \
-  alpine-arm64-fakefs
-./build-arm64-linux/ish -f ./alpine-arm64-fakefs /bin/sh
+  alpine-arm64-hostfs
+./build-arm64-linux/ish -h ./alpine-arm64-hostfs /bin/sh
 ```
 
-The generated fakefs directory is ignored by Git. Keep an untouched copy if tests are allowed to install packages.
+`make alpine-arm64-hostfs` builds the same lane from the verified download and installs the gates' packages (`ALPINE_PACKAGES`). The generated directory is ignored by Git. Keep an untouched copy if tests are allowed to install packages.
 
-Stop all guests using the fakefs before exporting it through `unfakefsify`:
+Stop all guests using a root before exporting it through `unhostfsify`:
 
 ```sh
-./build-arm64-linux/tools/unfakefsify \
-  alpine-arm64-fakefs \
+./build-arm64-linux/tools/unhostfsify \
+  alpine-arm64-hostfs \
   rootfs-export.tar.gz
 ```
 
-For a raw snapshot, keep `data/`, `meta.db` and any SQLite WAL/shared-memory files
-together. Portable exports restore guest permissions and symlinks through
-`fakefsify`, assigning new host inode numbers. The [artifact procedure](NATIVE_AOT_ARTIFACT_KIT.md)
-checks a quiescent source and exports a private clone.
+The export is a plain Linux tree: portable, and restored through `hostfsify`. A raw snapshot is the directory itself, extended attributes included (`cp -a`, or `tar --xattrs` on Linux); the [artifact procedure](NATIVE_AOT_ARTIFACT_KIT.md) checks a quiescent source and exports a private clone.
 
 ## Bind host paths
 
@@ -160,10 +155,10 @@ The Linux launcher reads `ISH_BIND_MOUNTS` as a comma-separated list:
 
 ```sh
 ISH_BIND_MOUNTS='/mnt/src=/home/me/src:ro,/mnt/out=/tmp/out:rw' \
-  ./build-arm64-linux/ish -f ./alpine-arm64-fakefs /bin/sh
+  ./build-arm64-linux/ish -h ./alpine-arm64-hostfs /bin/sh
 ```
 
-Both paths must be absolute. The suffix defaults to read-write; use `:ro` for a read-only mount.
+Both paths must be absolute; each host directory becomes a realfs mount in the guest. The suffix defaults to read-write. `:ro` is accepted and reported, not enforced: the kernel has no read-only mounts.
 
 ## Focused AdvSIMD conversion test
 
@@ -173,11 +168,11 @@ The focused conversion check builds one static AArch64 fixture on the host, runs
 CC=clang make test-arm64-fcvt-vector
 ```
 
-The target uses `debian-arm64-fakefs` by default and creates that fakefs through the Makefile recipe when absent. The fixture itself is static and needs no guest compiler. It checks `FCVTN`/`FCVTN2`, `FCVTL`/`FCVTL2` and `FCVTXN`/`FCVTXN2`, including guest rounding mode, cumulative floating-point exceptions, vector-half semantics and register aliasing.
+The target uses `debian-arm64-hostfs` by default and creates that rootfs through the Makefile recipe when absent. The fixture itself is static and needs no guest compiler. It checks `FCVTN`/`FCVTN2`, `FCVTL`/`FCVTL2` and `FCVTXN`/`FCVTXN2`, including guest rounding mode, cumulative floating-point exceptions, vector-half semantics and register aliasing.
 
 ## Precise load-PC and paired performance tests
 
-With a prepared `debian-arm64-fakefs`, run the native-oracle and guest retry check:
+With a prepared `debian-arm64-hostfs`, run the native-oracle and guest retry check:
 
 ```sh
 CC=clang make test-arm64-load64-fault-pc
@@ -192,7 +187,7 @@ For paired shell/Python startup, compute and temporary-file timing:
 ```sh
 PERF_CPU=11 bun tests/arm64/perf-poke.ts \
   /absolute/path/ish-before /absolute/path/ish-after \
-  debian-arm64-fakefs /tmp/paired-samples.json 15
+  debian-arm64-hostfs /tmp/paired-samples.json 15
 ```
 
 Use an available CPU on your host. The script requires Bun and guest Python, starts a fresh emulator each sample, alternates order, checks outputs and rejects `ISH_*` diagnostic overrides. It does not change CPU policy. Record frequency settings, workload, binary hashes and spread; a profile alone is not performance evidence.
@@ -232,4 +227,4 @@ CC=clang meson setup build-linux-harness -Dguest_arch=arm64
 ninja -C build-linux-harness tools/ish-sdl-vnc
 ```
 
-`tools/run-sdl-vnc.sh` starts the terminal harness. Its default inputs are `build-arm64-linux/ish`, `alpine-arm64-fakefs` and TCP port 5907. Inspect the script before exposing the VNC listener outside a trusted development network.
+`tools/run-sdl-vnc.sh` starts the terminal harness. Its default inputs are `build-arm64-linux/ish`, `alpine-arm64-hostfs` and TCP port 5907. Inspect the script before exposing the VNC listener outside a trusted development network.

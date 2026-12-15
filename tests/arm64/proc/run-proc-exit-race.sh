@@ -3,7 +3,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT="$(cd "$HERE/../../.." && pwd)"
 ISH_BIN="${ISH_BIN:-$PROJECT/build-arm64-linux/ish}"
-ROOTFS="${ROOTFS:-$PROJECT/debian-arm64-fakefs}"
+ROOTFS="${ROOTFS:-$PROJECT/debian-arm64-hostfs}"
 TIMEOUT_S="${TIMEOUT_S:-90}"
 RUNS="${PROC_RACE_RUNS:-2}"
 TMP="${EVIDENCE_DIR:-$(mktemp -d)}"
@@ -14,7 +14,7 @@ test -x "$ISH_BIN"; test -d "$ROOTFS"
 BUILD_DIR=$(dirname "$ISH_BIN")
 HOST_DEFS=(-DGUEST_ARM64=1 -DENGINE_ASBESTOS=1)
 if grep -q -- "-DISH_JIT=1" "$BUILD_DIR/compile_commands.json"; then HOST_DEFS+=(-DISH_JIT=1); fi
-libs=(-Wl,--start-group "$BUILD_DIR/libish.a" "$BUILD_DIR/libish_emu.a" "$BUILD_DIR/libfakefs.a" -Wl,--end-group -lrt -lm -ldl -lsqlite3)
+libs=(-Wl,--start-group "$BUILD_DIR/libish.a" "$BUILD_DIR/libish_emu.a" -Wl,--end-group -lrt -lm -ldl)
 for fixture in proc-pid-lookup proc-open-locks proc-stat-locks; do
     wraps=()
     if [ "$fixture" = proc-pid-lookup ]; then wraps=(-Wl,--wrap=pid_get_task); fi
@@ -53,10 +53,10 @@ fi
 # isolated probe reproduces the empty list, but cleans up using the saved PID.
 dash -ec 'sleep 10 & p=$!; trap "kill $p 2>/dev/null || :; wait $p 2>/dev/null || :" 0; test -z "$(jobs -p)"; echo dash-job-substitution-empty' > "$TMP/dash-jobs.log"
 grep -Fxq dash-job-substitution-empty "$TMP/dash-jobs.log"
-# Transfer through fakefs, never write into its backing directory directly.
-tar -C "$HERE" -cf - proc-exit-race.sh | timeout -k 5 "$TIMEOUT_S" "$ISH_BIN" -f "$ROOTFS" /bin/sh -c \
+# Transfer through the guest, never write into the rootfs directory directly.
+tar -C "$HERE" -cf - proc-exit-race.sh | timeout -k 5 "$TIMEOUT_S" "$ISH_BIN" -h "$ROOTFS" /bin/sh -c \
     'mkdir -p /tmp/proc-race-gate && tar -xf - -C /tmp/proc-race-gate'
 for ((i=1; i<=RUNS; i++)); do
-    check "$TMP/guest-$i.log" "$ISH_BIN" -f "$ROOTFS" /bin/sh /tmp/proc-race-gate/proc-exit-race.sh
+    check "$TMP/guest-$i.log" "$ISH_BIN" -h "$ROOTFS" /bin/sh /tmp/proc-race-gate/proc-exit-race.sh
 done
 echo "proc-exit-race-gate-ok: native plus $RUNS guest runs, 25s, 16 forkers + 6 proc/ps readers each"

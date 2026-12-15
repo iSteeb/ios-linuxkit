@@ -14,14 +14,14 @@ printf mounted > "$TMP/root/mounted/value"
 ln -sf /b/item "$TMP/root/a/link"
 ln -sf /value "$TMP/root/jail/inside/absolute"
 tar -C "$TMP/root" -czf "$TMP/root.tar.gz" .
-"$BUILD_DIR/tools/fakefsify" "$TMP/root.tar.gz" "$TMP/fake"
+"$BUILD_DIR/tools/hostfsify" "$TMP/root.tar.gz" "$TMP/hostfs"
 DEFS=(-DGUEST_ARM64=1 -DENGINE_ASBESTOS=1)
 if grep -q -- '-DISH_JIT=1' "$BUILD_DIR/compile_commands.json"; then DEFS+=(-DISH_JIT=1); fi
 "${CC:-clang}" -O2 -Wall -Wextra -Werror "${DEFS[@]}" -I"$PROJECT" -I"$BUILD_DIR" -pthread \
     "$HERE/native-fs.c" -Wl,--wrap=malloc -Wl,--start-group "$BUILD_DIR/libish.a" \
-    "$BUILD_DIR/libish_emu.a" "$BUILD_DIR/libfakefs.a" -Wl,--end-group -lrt -lm -ldl -lsqlite3 -o "$TMP/native-fs"
-for type in real fake; do
-    root="$TMP/root"; [[ $type == fake ]] && root="$TMP/fake/data"
+    "$BUILD_DIR/libish_emu.a" -Wl,--end-group -lrt -lm -ldl -o "$TMP/native-fs"
+for type in real hostfs; do
+    root="$TMP/root"; [[ $type == hostfs ]] && root="$TMP/hostfs"
     timeout -k 3 30 "$TMP/native-fs" "$type" "$root" > "$TMP/$type.log" 2>&1 || { cat "$TMP/$type.log"; exit 1; }
     grep -q '^native-fs-context-ok ' "$TMP/$type.log" || { cat "$TMP/$type.log"; exit 1; }
     cat "$TMP/$type.log"

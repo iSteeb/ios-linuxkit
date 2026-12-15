@@ -289,6 +289,33 @@ static int proc_pid_mem_seek(struct proc_entry *UNUSED(entry), qword_t *position
 
 static struct proc_dir_entry proc_pid_fd;
 
+// open() on /proc/<pid>/fd/<n>: a new description of the referenced file, as
+// on Linux, where this is a magic link rather than a path (a pipe has none).
+static struct fd *proc_pid_fd_open(struct proc_entry *entry, int flags, int mode) {
+    struct task *task = proc_get_task(entry);
+    if (task == NULL)
+        return ERR_PTR(_ESRCH);
+    // Linux lets only the owner (or a ptrace-capable process) at a task's fds;
+    // a reopened pipe end has no path permissions of its own to check later
+    if (!superuser() && current->euid != task->uid && current->uid != task->uid) {
+        proc_put_task(task);
+        return ERR_PTR(_EPERM);
+    }
+    // Retain the fd under files->lock, then drop both locks before reopening:
+    // same ordering as proc_pid_fd_readlink.
+    lock(&task->files->lock);
+    struct fd *fd = fdtable_get(task->files, entry->fd);
+    if (fd != NULL)
+        fd = fd_retain(fd);
+    unlock(&task->files->lock);
+    proc_put_task(task);
+    if (fd == NULL)
+        return ERR_PTR(_ENOENT);
+    struct fd *reopen = fd_reopen(fd, flags, mode);
+    fd_close(fd);
+    return reopen;
+}
+
 static bool proc_pid_fd_readdir(struct proc_entry *entry, unsigned long *index, struct proc_entry *next_entry) {
     struct task *task = proc_get_task(entry);
     // Task exited while its /proc/<pid>/fd dir was being iterated (e.g.
@@ -406,7 +433,7 @@ struct proc_dir_entry proc_pid = {NULL, S_IFDIR,
     .children = &proc_pid_children, .getname = proc_pid_getname};
 
 static struct proc_dir_entry proc_pid_fd = {NULL, S_IFLNK,
-    .getname = proc_pid_fd_getname, .readlink = proc_pid_fd_readlink};
+    .getname = proc_pid_fd_getname, .readlink = proc_pid_fd_readlink, .open_link = proc_pid_fd_open};
 
 static struct proc_dir_entry proc_pid_task = {NULL, S_IFLNK,
     .getname = proc_pid_task_getname, .readlink = proc_pid_task_readlink};

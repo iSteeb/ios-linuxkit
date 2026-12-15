@@ -4,7 +4,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT="$(cd "$HERE/../../.." && pwd)"
 CC="${CC:-clang}"
 ISH_BIN="${ISH_BIN:-$PROJECT/build-arm64-linux/ish}"
-ROOTFS="${ROOTFS:-$PROJECT/debian-arm64-fakefs}"
+ROOTFS="${ROOTFS:-$PROJECT/debian-arm64-hostfs}"
 TIMEOUT_S="${TIMEOUT_S:-120}"
 TMP="${EVIDENCE_DIR:-$(mktemp -d)}"
 mkdir -p "$TMP"
@@ -31,7 +31,7 @@ BUILD_DIR="$BUILD_DIR" EVIDENCE_DIR="$TMP/block-hash" CC="$CC" bash "$HERE/run-b
 BUILD_DIR="$BUILD_DIR" EVIDENCE_DIR="$TMP/memory-policy" CC="$CC" bash "$HERE/run-memory-policy.sh"
 HOST_DEFS=(-DGUEST_ARM64=1 -DENGINE_ASBESTOS=1)
 if grep -q -- "-DISH_JIT=1" "$BUILD_DIR/compile_commands.json"; then HOST_DEFS+=(-DISH_JIT=1); fi
-libs=(-Wl,--start-group "$BUILD_DIR/libish.a" "$BUILD_DIR/libish_emu.a" "$BUILD_DIR/libfakefs.a" -Wl,--end-group -lrt -lm -ldl -lsqlite3)
+libs=(-Wl,--start-group "$BUILD_DIR/libish.a" "$BUILD_DIR/libish_emu.a" -Wl,--end-group -lrt -lm -ldl)
 "$CC" -O2 -Wall -Wextra -Werror "${HOST_DEFS[@]}" -I"$PROJECT" -I"$BUILD_DIR" -pthread \
     "$HERE/block-invalidate.c" "${libs[@]}" -o "$TMP/block-invalidate"
 check "$TMP/block-invalidate.log" 'block-invalidate-ok' "$TMP/block-invalidate"
@@ -132,14 +132,14 @@ else
 fi
 for mode in timer flags signal; do check "$TMP/native-$mode.log" '' "$TMP/syscall-probes" "$mode"; done
 tar -C "$TMP" -cf - fmov-imm syscall-matrix syscall-probes lifecycle subms open-unlink |
-    timeout "$TIMEOUT_S" "$ISH_BIN" -f "$ROOTFS" /bin/sh -c \
+    timeout "$TIMEOUT_S" "$ISH_BIN" -h "$ROOTFS" /bin/sh -c \
         'mkdir -p /tmp/upstream-regress && tar -xf - -C /tmp/upstream-regress'
-check "$TMP/guest-fmov.log" 'FAILURES: 0' "$ISH_BIN" -f "$ROOTFS" /tmp/upstream-regress/fmov-imm
-check "$TMP/guest-matrix.log" 'PASS: 52    FAIL: 0' "$ISH_BIN" -f "$ROOTFS" /tmp/upstream-regress/syscall-matrix
-for mode in timer flags signal; do check "$TMP/guest-$mode.log" '' "$ISH_BIN" -f "$ROOTFS" /tmp/upstream-regress/syscall-probes "$mode"; done
-check "$TMP/guest-open-unlink.log" '8/8 workers clean' "$ISH_BIN" -f "$ROOTFS" /tmp/upstream-regress/open-unlink
-check "$TMP/guest-subms.log" ', 0 failed' "$ISH_BIN" -f "$ROOTFS" /tmp/upstream-regress/subms
+check "$TMP/guest-fmov.log" 'FAILURES: 0' "$ISH_BIN" -h "$ROOTFS" /tmp/upstream-regress/fmov-imm
+check "$TMP/guest-matrix.log" 'PASS: 52    FAIL: 0' "$ISH_BIN" -h "$ROOTFS" /tmp/upstream-regress/syscall-matrix
+for mode in timer flags signal; do check "$TMP/guest-$mode.log" '' "$ISH_BIN" -h "$ROOTFS" /tmp/upstream-regress/syscall-probes "$mode"; done
+check "$TMP/guest-open-unlink.log" '8/8 workers clean' "$ISH_BIN" -h "$ROOTFS" /tmp/upstream-regress/open-unlink
+check "$TMP/guest-subms.log" ', 0 failed' "$ISH_BIN" -h "$ROOTFS" /tmp/upstream-regress/subms
 for mode in sleep proc orphan; do
-    check "$TMP/guest-lifecycle-$mode.log" "$(lifecycle_marker "$mode")" "$ISH_BIN" -f "$ROOTFS" /tmp/upstream-regress/lifecycle "$mode"
+    check "$TMP/guest-lifecycle-$mode.log" "$(lifecycle_marker "$mode")" "$ISH_BIN" -h "$ROOTFS" /tmp/upstream-regress/lifecycle "$mode"
 done
 echo 'upstream-correctness-gate-ok: block invalidate; own-PC loads and stores; FMOV512; syscall52; timer/flags/signal; sleep/proc/orphan; subms; JIT OOM/crash context; failed-start rollback'

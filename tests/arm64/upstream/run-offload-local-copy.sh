@@ -25,19 +25,19 @@ for name in native_fs_open fd_close native_handler_check do_exit malloc calloc c
     -I"$PROJECT" -I"$BUILD_DIR" -pthread "$HERE/offload-local-copy.c" \
     "$HERE/handlers/local-copy.c" "$PROJECT/kernel/native_offload.c" \
     "${WRAPS[@]}" -Wl,--start-group "$BUILD_DIR/libish.a" "$BUILD_DIR/libish_emu.a" \
-    "$BUILD_DIR/libfakefs.a" -Wl,--end-group -lrt -lm -ldl -lsqlite3 -o "$TMP/offload-local-copy"
+    -Wl,--end-group -lrt -lm -ldl -o "$TMP/offload-local-copy"
 MODES=(normal empty max short oversize fifo directory symlink-input missing permission
     mounted umask existing same symlink-output dangling-output open-input open-output no-read no-write
     alloc-input alloc-output inode-input inode-output bind-alloc stat-input stat-output stat-final
     read-error read-eintr read-again read-zero read-over write-error write-eintr write-again write-partial write-zero write-over
     close-input close-output growth shrink ops-limit deadline usage pending
     cancel-read cancel-write cancel-close replace)
-for type in real fake; do
+for type in real hostfs; do
     for mode in "${MODES[@]}"; do
         CASE="$TMP/$type-$mode"; mkdir -p "$CASE"
-        if [[ $type == fake ]]; then
-            "$BUILD_DIR/tools/fakefsify" "$TMP/seed.tar.gz" "$CASE/fake"
-            root="$CASE/fake/data"
+        if [[ $type == hostfs ]]; then
+            "$BUILD_DIR/tools/hostfsify" "$TMP/seed.tar.gz" "$CASE/hostfs"
+            root="$CASE/hostfs"
         else
             mkdir -p "$CASE/root"; tar -C "$CASE/root" -xzf "$TMP/seed.tar.gz"
             root="$CASE/root"

@@ -5,11 +5,9 @@
 #include "util/list.h"
 #include "fs/stat.h"
 #include "fs/dev.h"
-#include "fs/fake-db.h"
 #include "fs/fix_path.h"
 #include "kernel/memory.h"
 #include <dirent.h>
-#include <sqlite3.h>
 
 struct fs_info {
     atomic_uint refcount;
@@ -81,10 +79,7 @@ struct mount {
     struct list mounts;
 
     int root_fd;
-    union {
-        void *data;
-        struct fakefs_db fakefs;
-    };
+    void *data;
 };
 extern lock_t mounts_lock;
 
@@ -143,6 +138,14 @@ struct fs_ops {
     struct fd *(*open)(struct mount *mount, const char *path, int flags, int mode); // required
     ssize_t (*readlink)(struct mount *mount, const char *path, char *buf, size_t bufsize);
 
+    // Magic symlinks (Linux: /proc/<pid>/fd/<n>) name an open file rather than
+    // a path, so open() must produce a new description of that file instead of
+    // following the link. With N_SYMLINK_STOP_MAGIC, path_normalize leaves the
+    // last component alone when is_magic_link() says so and returns 1; the
+    // caller then opens it with open_link(). Both optional.
+    bool (*is_magic_link)(struct mount *mount, const char *path);
+    struct fd *(*open_link)(struct mount *mount, const char *path, int flags, int mode);
+
     // These return _EPERM if not present
     int (*link)(struct mount *mount, const char *src, const char *dst);
     int (*unlink)(struct mount *mount, const char *path);
@@ -182,9 +185,11 @@ bool is_adhoc_fd(struct fd *fd);
 
 // filesystems
 extern const struct fs_ops procfs;
-extern const struct fs_ops fakefs;
 extern const struct fs_ops devptsfs;
 extern const struct fs_ops tmpfs;
 void fs_register(const struct fs_ops *fs);
+// Creates the /dev/fd, /dev/stdin, /dev/stdout and /dev/stderr symlinks into
+// procfs (process substitution and /dev/stdin depend on them) if missing.
+void proc_install_dev_fd_links(void);
 
 #endif

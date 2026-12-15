@@ -6,7 +6,7 @@ PROJECT_DIR="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 
 CC="${CC:-clang}"
 ISH_BIN="${ISH_BIN:-$PROJECT_DIR/build-arm64-linux/ish}"
-ROOTFS="${ROOTFS:-$PROJECT_DIR/debian-arm64-fakefs}"
+ROOTFS="${ROOTFS:-$PROJECT_DIR/debian-arm64-hostfs}"
 TIMEOUT_S="${TIMEOUT_S:-120}"
 GUEST_WORK="/tmp/arm64-proc-mem-seek"
 HOST_TMP="$(mktemp -d)"
@@ -32,10 +32,10 @@ test -d "$ROOTFS" || { echo "missing rootfs: $ROOTFS" >&2; exit 1; }
 timeout "$TIMEOUT_S" "$TEST_BIN" | grep -qx 'proc-mem-seek-ok'
 
 tar -C "$HOST_TMP" -cf - proc-mem-seek |
-    timeout "$TIMEOUT_S" "$ISH_BIN" -f "$ROOTFS" /bin/sh -c \
+    timeout "$TIMEOUT_S" "$ISH_BIN" -h "$ROOTFS" /bin/sh -c \
         "rm -rf '$GUEST_WORK' && mkdir -p '$GUEST_WORK' && tar -xf - -C '$GUEST_WORK'"
 
-timeout "$TIMEOUT_S" "$ISH_BIN" -f "$ROOTFS" "$GUEST_WORK/proc-mem-seek" |
+timeout "$TIMEOUT_S" "$ISH_BIN" -h "$ROOTFS" "$GUEST_WORK/proc-mem-seek" |
     grep -qx 'proc-mem-seek-ok'
 
 echo 'proc-mem-seek-gate-ok'

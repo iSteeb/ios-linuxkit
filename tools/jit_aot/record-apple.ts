@@ -47,7 +47,7 @@ for (const module of order) {
     const go = module.name === 'go' || module.name === 'gofmt' || module.name.startsWith('go_');
     const compilerPart = compilerParts.indexOf(module);
     console.log(`Recording ${module.name}`);
-    const stdout = checked([recorder, '-f', root, '/usr/bin/env',
+    const stdout = checked([recorder, '-h', root, '/usr/bin/env',
         'BUN_JSC_useJIT=0', 'BUN_RUNTIME_TRANSPILER_CACHE_PATH=0',
         ...(go ? [`GO_AOT_CACHE=${goCache}`, `GO_AOT_VET_FIRST=${module.name === 'go_vet' ? '1' : '0'}`,
             `GO_AOT_REBUILD=${compilerPart >= 0 ? '1' : '0'}`, 'GO_AOT_TIMING=1'] : []),
@@ -70,14 +70,14 @@ for (const module of order) {
     const required = recordingSymbols(header, rows);
     for (const name of required) if (name !== '@region' && !symbols.has(name))
         throw Error(`unresolved target symbol: ${name}`);
-    checked(['python3', join(import.meta.dir, 'gen.py'), record, binary, join(root, 'data'),
+    checked(['python3', join(import.meta.dir, 'gen.py'), record, binary, root,
         join(stage, `aot_${module.name}.S`), '--name', module.name, '--format', 'macho', '--family', ''],
         join(stage, module.name + '-generate.log'));
     if (await sha(guest) !== hash) throw Error('guest changed while recording');
     results.push({ ...module, sha256: hash, translations: rows.length, header });
 }
 if (!existingGoCache)
-    checked([recorder, '-f', root, '/bin/rm', '-rf', goCache], join(stage, 'go-cache-cleanup.log'), { env: { ISH_JIT: '0' } });
+    checked([recorder, '-h', root, '/bin/rm', '-rf', goCache], join(stage, 'go-cache-cleanup.log'), { env: { ISH_JIT: '0' } });
 results.sort((a, b) => modules.findIndex(module => module.name === a.name) - modules.findIndex(module => module.name === b.name));
 await seal(stage, out, { kind: 'apple-bun-images', format: 'macho', contract, modules: results,
     recorderSha256: await sha(recorder), sourceRevision: checked(['git', 'rev-parse', 'HEAD']).trim(),

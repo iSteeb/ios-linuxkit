@@ -4,7 +4,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 CC="${CC:-clang}"
 ISH_BIN="${ISH_BIN:-$PROJECT_DIR/build-arm64-linux/ish}"
-ROOTFS="${ROOTFS:-$PROJECT_DIR/debian-arm64-fakefs}"
+ROOTFS="${ROOTFS:-$PROJECT_DIR/debian-arm64-hostfs}"
 TIMEOUT_S="${TIMEOUT_S:-120}"
 HOST_TMP="$(mktemp -d)"
 trap 'rm -rf "$HOST_TMP"' EXIT
@@ -15,8 +15,8 @@ test -d "$ROOTFS"
 "$CC" -O2 -static -Wall -Wextra -Werror "$SCRIPT_DIR/load64-fault-pc.c" -o "$HOST_TMP/load64-fault-pc"
 timeout "$TIMEOUT_S" "$HOST_TMP/load64-fault-pc" | grep -qx 'load64-fault-pc-ok cases=18'
 tar -C "$HOST_TMP" -cf - load64-fault-pc |
-    timeout "$TIMEOUT_S" "$ISH_BIN" -f "$ROOTFS" /bin/sh -c \
+    timeout "$TIMEOUT_S" "$ISH_BIN" -h "$ROOTFS" /bin/sh -c \
         'mkdir -p /tmp/arm64-load64-fault-pc && tar -xf - -C /tmp/arm64-load64-fault-pc'
-timeout "$TIMEOUT_S" "$ISH_BIN" -f "$ROOTFS" /tmp/arm64-load64-fault-pc/load64-fault-pc |
+timeout "$TIMEOUT_S" "$ISH_BIN" -h "$ROOTFS" /tmp/arm64-load64-fault-pc/load64-fault-pc |
     grep -qx 'load64-fault-pc-ok cases=18'
 echo 'load64-fault-pc-gate-ok'

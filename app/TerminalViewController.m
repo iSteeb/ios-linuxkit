@@ -296,11 +296,7 @@
     [self.sessionTerminal destroy];
     self.sessionTerminal = nil;
     current = NULL; // it's been freed
-    // The session starts with filesystem writes; if those are frozen for
-    // suspension, it waits for the app to come back to the foreground.
-    [AppDelegate runWhenLinuxResumes:^{
-        [self startNewSession];
-    }];
+    [self startNewSession];
 }
 #endif
 

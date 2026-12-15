@@ -6,7 +6,7 @@ BUILD_DIR="${BUILD_DIR:-$PROJECT/build-arm64-native-release}"
 CC="${CC:-clang}"
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 DEFS=(-DGUEST_ARM64=1 -DENGINE_ASBESTOS=1 -DISH_JIT=1 -I"$PROJECT" -I"$BUILD_DIR" -pthread)
-LIBS=(-Wl,--start-group "$BUILD_DIR/libish.a" "$BUILD_DIR/libish_emu.a" "$BUILD_DIR/libfakefs.a" -Wl,--end-group -lrt -lm -ldl -lsqlite3)
+LIBS=(-Wl,--start-group "$BUILD_DIR/libish.a" "$BUILD_DIR/libish_emu.a" -Wl,--end-group -lrt -lm -ldl)
 for opt in -O0 -O2; do
     "$CC" "$opt" -Wall -Wextra -Werror "${DEFS[@]}" "$HERE/tlb-stale.c" "${LIBS[@]}" -o "$TMP/lifecycle"
     timeout 20 "$TMP/lifecycle"

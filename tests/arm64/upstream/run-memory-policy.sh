@@ -9,7 +9,7 @@ mkdir -p "$TMP"
 if [[ -z "${EVIDENCE_DIR:-}" ]]; then trap 'rm -rf "$TMP"' EXIT; fi
 DEFS=(-DGUEST_ARM64=1 -DENGINE_ASBESTOS=1)
 if grep -q -- '-DISH_JIT=1' "$BUILD_DIR/compile_commands.json"; then DEFS+=(-DISH_JIT=1); fi
-LIBS=(-Wl,--start-group "$BUILD_DIR/libish.a" "$BUILD_DIR/libish_emu.a" "$BUILD_DIR/libfakefs.a" -Wl,--end-group -lrt -lm -ldl -lsqlite3)
+LIBS=(-Wl,--start-group "$BUILD_DIR/libish.a" "$BUILD_DIR/libish_emu.a" -Wl,--end-group -lrt -lm -ldl)
 FLAGS=(-O2 -Wall -Wextra -Werror "${DEFS[@]}" -I"$PROJECT" -I"$BUILD_DIR" -pthread)
 # SANITIZE requires archives built with the same sanitizer/compiler as the tests.
 if [[ "${SANITIZE:-0}" == 1 ]]; then

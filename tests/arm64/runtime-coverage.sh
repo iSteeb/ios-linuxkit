@@ -5,7 +5,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
 ISH_BIN="${ISH_BIN:-$PROJECT_DIR/build-arm64-linux/ish}"
-ROOTFS="${ROOTFS:-$PROJECT_DIR/alpine-arm64-fakefs}"
+ROOTFS="${ROOTFS:-$PROJECT_DIR/alpine-arm64-hostfs}"
 ROOTFS_LANES="${ROOTFS_LANES:-default=$ROOTFS}"
 LANE_NAME="${LANE_NAME:-default}"
 TIMEOUT_S="${TIMEOUT_S:-120}"
@@ -33,17 +33,17 @@ log() {
 }
 
 guest_capture() {
-    timeout "$TIMEOUT_S" "$ISH_BIN" -f "$ROOTFS" /bin/sh -c "export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin; { $1; }; rc=\$?; printf '\n__ISH_STATUS:%s\n' \"\$rc\""
+    timeout "$TIMEOUT_S" "$ISH_BIN" -h "$ROOTFS" /bin/sh -c "export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin; { $1; }; rc=\$?; printf '\n__ISH_STATUS:%s\n' \"\$rc\""
 }
 
 guest_capture_install() {
-    timeout "$INSTALL_TIMEOUT_S" "$ISH_BIN" -f "$ROOTFS" /bin/sh -c "export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin; { $1; }; rc=\$?; printf '\n__ISH_STATUS:%s\n' \"\$rc\""
+    timeout "$INSTALL_TIMEOUT_S" "$ISH_BIN" -h "$ROOTFS" /bin/sh -c "export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin; { $1; }; rc=\$?; printf '\n__ISH_STATUS:%s\n' \"\$rc\""
 }
 
 push_tree() {
     local src="$1"
     local dst="$2"
-    tar -C "$src" -cf - . | timeout "$TIMEOUT_S" "$ISH_BIN" -f "$ROOTFS" /bin/sh -c "rm -rf '$dst' && mkdir -p '$dst' && tar -xf - -C '$dst'"
+    tar -C "$src" -cf - . | timeout "$TIMEOUT_S" "$ISH_BIN" -h "$ROOTFS" /bin/sh -c "rm -rf '$dst' && mkdir -p '$dst' && tar -xf - -C '$dst'"
 }
 
 append_row() {
@@ -74,7 +74,7 @@ run_test() {
 }
 
 ensure_guest_basics() {
-    log "[$LANE_NAME] Ensuring fakefs DNS/package-manager basics"
+    log "[$LANE_NAME] Ensuring DNS/package-manager basics"
     local out="$HOST_TMP/install.out"
     guest_capture_install "test -f /etc/resolv.conf || echo 'nameserver 1.1.1.1' > /etc/resolv.conf; if [ -f /etc/apk/repositories ]; then sed -i 's|https://|http://|g' /etc/apk/repositories 2>/dev/null || true; fi; mkdir -p '$GUEST_WORK'" >"$out" 2>&1
     grep -q '^__ISH_STATUS:0$' "$out"

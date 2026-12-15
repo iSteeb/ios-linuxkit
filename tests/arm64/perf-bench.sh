@@ -5,11 +5,11 @@
 # in a Markdown table. No performance claim is valid without a row from this script.
 #
 # Usage:
-#   ISH_BIN=./build-arm64-linux/ish ROOTFS=./alpine-arm64-fakefs ./tests/arm64/perf-bench.sh
+#   ISH_BIN=./build-arm64-linux/ish ROOTFS=./alpine-arm64-hostfs ./tests/arm64/perf-bench.sh
 #
 # Knobs:
 #   ISH_BIN          path to ish binary (default: build-arm64-linux/ish relative to project root)
-#   ROOTFS           path to Alpine ARM64 fakefs (default: alpine-arm64-fakefs)
+#   ROOTFS           path to Alpine ARM64 hostfs (default: alpine-arm64-hostfs)
 #   PERF_RUNS        iterations per workload (default: 21)
 #   PERF_CPU         CPU core to pin to (default: 11 — highest big A720 on OPi6+)
 #   REPORT_DIR       where to write the Markdown report (default: /workspace/tmp)
@@ -22,7 +22,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
 ISH_BIN="${ISH_BIN:-$PROJECT_DIR/build-arm64-linux/ish}"
-ROOTFS="${ROOTFS:-$PROJECT_DIR/alpine-arm64-fakefs}"
+ROOTFS="${ROOTFS:-$PROJECT_DIR/alpine-arm64-hostfs}"
 PERF_RUNS="${PERF_RUNS:-21}"
 PERF_CPU="${PERF_CPU:-11}"
 REPORT_DIR="${REPORT_DIR:-/workspace/tmp}"
@@ -35,7 +35,7 @@ REPORT="$REPORT_DIR/ish-arm64-perf-bench-$STAMP.md"
 [ -d "$ROOTFS" ]   || { echo "missing rootfs: $ROOTFS" >&2; exit 1; }
 mkdir -p "$REPORT_DIR"
 
-ISH_CMD="taskset -c $PERF_CPU $ISH_BIN -f $ROOTFS"
+ISH_CMD="taskset -c $PERF_CPU $ISH_BIN -h $ROOTFS"
 
 # ── helpers ──────────────────────────────────────────────────────────────────
 
@@ -101,7 +101,7 @@ PY
 
 log "Setting up guest workload files..."
 
-# Write Python fib(30) script into the fakefs /tmp via a single ish run.
+# Write Python fib(30) script into the guest /tmp via a single ish run.
 $ISH_CMD /bin/sh -c \
     'export HOME=/root; printf "def fib(n):\n  if n<=1: return n\n  return fib(n-1)+fib(n-2)\nprint(fib(30))\n" > /tmp/bench_fib.py' \
     >/dev/null 2>&1 || true

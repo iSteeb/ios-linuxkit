@@ -28,7 +28,7 @@ function run(argv: string[], extra: Record<string, string> = {}) {
 function requireOK(r: ReturnType<typeof run>, label: string) {
     if (r.status !== 0) throw new Error(`${label}: exit ${r.status}\n${r.stderr.slice(-2000)}`);
 }
-const discover = run([ish, '-f', root, '/bin/sh', '-ec', `
+const discover = run([ish, '-h', root, '/bin/sh', '-ec', `
 cat /etc/alpine-release
 apk list --installed musl busybox python3 zlib
 python3 -c 'import sysconfig; print("PYLIB=" + (sysconfig.get_config_var("INSTSONAME") or sysconfig.get_config_var("LDLIBRARY")))'
@@ -38,7 +38,7 @@ await Bun.write(join(out, 'inventory.log'), discover.stdout + discover.stderr);
 requireOK(discover, 'inventory');
 const pylib = discover.stdout.match(/^PYLIB=(libpython[0-9.]+\.so(?:\.[0-9.]+)?)$/m)?.[1];
 if (!pylib) throw new Error('cannot discover Python library');
-const py = run([ish, '-f', root, '/bin/busybox', 'readlink', '-f', `/usr/lib/${pylib}`], { ISH_JIT: '0' });
+const py = run([ish, '-h', root, '/bin/busybox', 'readlink', '-f', `/usr/lib/${pylib}`], { ISH_JIT: '0' });
 requireOK(py, 'Python canonical path');
 const paths = discover.stdout.split('\n').filter(s => s.startsWith('/'));
 if (paths.length !== 3 || !py.stdout.trim().startsWith('/usr/lib/')) throw new Error('invalid module inventory');
@@ -46,7 +46,7 @@ const modules = { musl: paths[0], busybox: paths[1], python: py.stdout.trim(), z
 const includeBun = process.env.AOT_INCLUDE_BUN === '1';
 let bunInventory = '';
 if (includeBun) {
-    const bun = run([ish, '-f', root, '/usr/local/bin/bun', '--version'], { ISH_JIT: '0' });
+    const bun = run([ish, '-h', root, '/usr/local/bin/bun', '--version'], { ISH_JIT: '0' });
     await Bun.write(join(out, 'bun-inventory.log'), bun.stdout + bun.stderr);
     requireOK(bun, 'Bun inventory');
     if (bun.stdout.trim() !== '1.4.4') throw new Error('Bun training requires exact version 1.4.4');
@@ -71,7 +71,7 @@ for (const [name, module] of Object.entries(modules)) {
     const file = join(root, 'data', module), before = await sha(file);
     const recording = join(out, `${name}.jsonl`), image = join(out, `aot_${name}.S`);
     console.log(`recording ${name}: ${module}`);
-    const r = run([ish, '-f', root, '/bin/sh', '-ec', workload], {
+    const r = run([ish, '-h', root, '/bin/sh', '-ec', workload], {
         ISH_JIT: '1', ISH_JIT_PIC: '1', ISH_JIT_RECORD: recording,
         ISH_JIT_RECORD_MOD: module, ISH_JIT_STATS: '1', ISH_AOT_FAMILY: '0',
     });
@@ -86,7 +86,7 @@ for (const [name, module] of Object.entries(modules)) {
     abi = header.abi;
     if (await sha(file) !== before) throw new Error(`${module}: changed during recording`);
     const gen = run(['python3', join(dirname(import.meta.path), 'gen.py'), recording, ish,
-        join(root, 'data'), image, '--name', name, '--format', format, '--family', '']);
+        root, image, '--name', name, '--format', format, '--family', '']);
     await Bun.write(join(out, `${name}-generate.log`), gen.stdout + gen.stderr);
     requireOK(gen, `${name} generator`);
     images.push({ name, module, sha256: before, translations: rows.length,

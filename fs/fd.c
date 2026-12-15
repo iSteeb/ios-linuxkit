@@ -7,6 +7,7 @@
 #include "fs/poll.h"
 #include "fs/fd.h"
 #include "fs/inode.h"
+#include "fs/real.h"
 
 struct fd *fd_create(const struct fd_ops *ops) {
     struct fd *fd = malloc(sizeof(struct fd));
@@ -53,6 +54,39 @@ int fd_close(struct fd *fd) {
         free(fd);
     }
     return err;
+}
+
+// A new open file description of the file FD refers to, as open() on a
+// /proc/<pid>/fd/<n> magic link gives. Takes no reference to FD.
+struct fd *fd_reopen(struct fd *fd, int flags, int mode) {
+    if (!is_adhoc_fd(fd)) {
+        // opened again by path: a fresh offset and flags, as on Linux
+        char path[MAX_PATH];
+        int err = generic_getpath(fd, path);
+        if (err < 0)
+            return ERR_PTR(err);
+        return generic_open(path, flags, mode);
+    }
+    if (fd->ops != &realfs_fdops)
+        return ERR_PTR(_ENXIO); // a socket and the like have no file to reopen, as on Linux
+    if (flags & O_DIRECTORY_)
+        return ERR_PTR(_ENOTDIR);
+    struct fd *reopen = adhoc_fd_create(&realfs_fdops);
+    if (reopen == NULL)
+        return ERR_PTR(_ENOMEM);
+    // a pipe end is a host descriptor: a dup keeps that end of the pipe open as
+    // long as either descriptor lives. shortcut: O_NONBLOCK is then shared with
+    // the original instead of per-description, until a program needs that
+    reopen->real_fd = dup(fd->real_fd);
+    if (reopen->real_fd < 0) {
+        int err = errno_map();
+        fd_close(reopen);
+        return ERR_PTR(err);
+    }
+    reopen->type = fd->type;
+    reopen->stat = fd->stat;
+    reopen->flags = flags;
+    return reopen;
 }
 
 static int fdtable_resize(struct fdtable *table, unsigned size);

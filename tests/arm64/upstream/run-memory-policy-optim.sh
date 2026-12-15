@@ -16,7 +16,7 @@ fi
 "${CC:-clang}" "${FLAGS[@]}" \
     -I"$PROJECT" -I"$BUILD_DIR" -pthread "$HERE/memory-policy-optim.c" \
     -Wl,--wrap=mprotect -Wl,--wrap=malloc -Wl,--wrap=munmap -Wl,--wrap=sched_yield \
-    -Wl,--start-group "$BUILD_DIR/libish.a" "$BUILD_DIR/libish_emu.a" "$BUILD_DIR/libfakefs.a" \
-    -Wl,--end-group -lrt -lm -ldl -lsqlite3 "${LIBS[@]}" -o "$TMP/memory-policy-optim"
+    -Wl,--start-group "$BUILD_DIR/libish.a" "$BUILD_DIR/libish_emu.a" \
+    -Wl,--end-group -lrt -lm -ldl "${LIBS[@]}" -o "$TMP/memory-policy-optim"
 if [[ "${1:-}" != bench ]]; then timeout 20 "$TMP/memory-policy-optim"; fi
 timeout 20 "$TMP/memory-policy-optim" bench

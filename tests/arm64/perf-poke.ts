@@ -30,7 +30,7 @@ const report = {date: new Date().toISOString(), before, after, rootfs, cpu, coun
 async function run(w: typeof workloads[number], variant: string, binary: string, sample: number) {
     const start_khz = read(`/sys/devices/system/cpu/cpu${cpu}/cpufreq/scaling_cur_freq`);
     const start = performance.now();
-    const p = Bun.spawn(['timeout', '-k', '5', '60', 'taskset', '-c', cpu, binary, '-f', rootfs, ...w.args], {stdout: 'pipe', stderr: 'pipe'});
+    const p = Bun.spawn(['timeout', '-k', '5', '60', 'taskset', '-c', cpu, binary, '-h', rootfs, ...w.args], {stdout: 'pipe', stderr: 'pipe'});
     const [status, stdout, stderr] = await Promise.all([p.exited, new Response(p.stdout).text(), new Response(p.stderr).text()]);
     const wall_ms = performance.now() - start;
     const u = p.resourceUsage()!;

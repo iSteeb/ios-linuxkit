@@ -67,14 +67,11 @@ static inline int xX_main_Xx(int argc, char *const argv[], const char *envp) {
     const char *workdir = NULL;
     const struct fs_ops *fs = &realfs;
     const char *console = "/dev/tty1";
-    while ((opt = getopt(argc, argv, "+r:f:h:d:c:n:")) != -1) {
+    while ((opt = getopt(argc, argv, "+r:h:d:c:n:")) != -1) {
         switch (opt) {
             case 'r':
-            case 'f':
             case 'h':
                 root = optarg;
-                if (opt == 'f')
-                    fs = &fakefs;
                 if (opt == 'h')
                     fs = &hostfs;
                 break;
@@ -98,11 +95,6 @@ static inline int xX_main_Xx(int argc, char *const argv[], const char *envp) {
         perror(root);
         exit(1);
     }
-    if (fs == &fakefs) {
-        if (strlen(root_realpath) + strlen("/data") >= sizeof(root_realpath))
-            return _ENAMETOOLONG;
-        strcat(root_realpath, "/data");
-    }
     int err = mount_root(fs, root_realpath);
     if (err < 0)
         return err;
@@ -110,8 +102,8 @@ static inline int xX_main_Xx(int argc, char *const argv[], const char *envp) {
     become_first_process();
     current->thread = pthread_self();
 
-    // Create essential device nodes (only works with fakefs)
-    if (fs != &realfs) {
+    // Create essential device nodes (only a hostfs root keeps device nodes)
+    if (fs == &hostfs) {
         generic_mknodat(AT_PWD, "/dev/null", S_IFCHR|0666, dev_make(MEM_MAJOR, DEV_NULL_MINOR));
         generic_mknodat(AT_PWD, "/dev/zero", S_IFCHR|0666, dev_make(MEM_MAJOR, DEV_ZERO_MINOR));
         generic_mknodat(AT_PWD, "/dev/full", S_IFCHR|0666, dev_make(MEM_MAJOR, DEV_FULL_MINOR));
@@ -120,6 +112,7 @@ static inline int xX_main_Xx(int argc, char *const argv[], const char *envp) {
         generic_mknodat(AT_PWD, "/dev/tty", S_IFCHR|0666, dev_make(TTY_ALTERNATE_MAJOR, DEV_TTY_MINOR));
         generic_mknodat(AT_PWD, "/dev/console", S_IFCHR|0666, dev_make(TTY_ALTERNATE_MAJOR, DEV_CONSOLE_MINOR));
         generic_mknodat(AT_PWD, "/dev/ptmx", S_IFCHR|0666, dev_make(TTY_ALTERNATE_MAJOR, DEV_PTMX_MINOR));
+        proc_install_dev_fd_links();
     }
 
     char cwd[MAX_PATH + 1];

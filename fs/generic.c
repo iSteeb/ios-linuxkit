@@ -42,13 +42,22 @@ static struct fd *generic_openat_impl(struct fs_info *fs, struct fd *at,
     // host open(): path_normalize resolves the final component itself, so by
     // the time the fs open() runs the symlink is already gone. Leaving it
     // unresolved makes the S_ISLNK check below return ELOOP, as Linux does.
-    int normalize_flags = (flags & O_NOFOLLOW_ ? N_SYMLINK_NOFOLLOW : N_SYMLINK_FOLLOW) |
+    int normalize_flags = (flags & O_NOFOLLOW_ ? N_SYMLINK_NOFOLLOW :
+            N_SYMLINK_FOLLOW | N_SYMLINK_STOP_MAGIC) |
         (flags & O_CREAT_ ? N_PARENT_DIR_WRITE : 0);
     int err = fs ? path_normalize_in_fs(fs, at, path_raw, path, normalize_flags) :
         path_normalize(at, path_raw, path, normalize_flags);
+    if (err == 0 && path[0] == '\0' && (flags & O_CREAT_))
+        err = _EISDIR; // the root exists and is a directory
     if (err < 0)
         return ERR_PTR(err);
     struct mount *mount = find_mount_and_trim_path(path);
+    if (err > 0) {
+        // a magic link: the fs returns a new description of the referenced file
+        struct fd *fd = mount->fs->open_link(mount, path, flags, mode);
+        mount_release(mount);
+        return fd;
+    }
     struct fd *fd = mount->fs->open(mount, path, flags, mode);
     if (IS_ERR(fd)) {
         // if an error happens after this point, fd_close will release the
@@ -129,6 +138,16 @@ struct fd *generic_open(const char *path, int flags, int mode) {
     return generic_openat(AT_PWD, path, flags, mode);
 }
 
+// Normalizes the path of an operation that creates, removes or renames an
+// entry. The root is never such an entry: it normalizes to the empty path, so
+// the operation gets ROOT_ERRNO, as on Linux, instead of touching its parent.
+static int path_normalize_entry(struct fd *at, const char *path, char *out, int flags, int root_errno) {
+    int err = path_normalize(at, path, out, flags | N_PARENT_DIR_WRITE);
+    if (err == 0 && out[0] == '\0')
+        return root_errno;
+    return err;
+}
+
 int generic_getpath(struct fd *fd, char *buf) {
     int err = fd->mount->fs->getpath(fd, buf);
     if (err < 0)
@@ -159,11 +178,11 @@ int generic_accessat(struct fd *dirfd, const char *path_raw, int mode) {
 
 int generic_linkat(struct fd *src_at, const char *src_raw, struct fd *dst_at, const char *dst_raw) {
     char src[MAX_PATH];
-    int err = path_normalize(src_at, src_raw, src, N_SYMLINK_NOFOLLOW);
+    int err = path_normalize_entry(src_at, src_raw, src, N_SYMLINK_NOFOLLOW, _EPERM);
     if (err < 0)
         return err;
     char dst[MAX_PATH];
-    err = path_normalize(dst_at, dst_raw, dst, N_SYMLINK_NOFOLLOW | N_PARENT_DIR_WRITE);
+    err = path_normalize_entry(dst_at, dst_raw, dst, N_SYMLINK_NOFOLLOW, _EEXIST);
     if (err < 0)
         return err;
     struct mount *mount = find_mount_and_trim_path(src);
@@ -182,10 +201,8 @@ int generic_linkat(struct fd *src_at, const char *src_raw, struct fd *dst_at, co
 int generic_unlinkat(struct fd *at, const char *path_raw) {
     char path[MAX_PATH];
     /* Include N_PARENT_DIR_WRITE so path_normalize checks write permission
-     * on the parent directory. This makes read-only bind mounts (whose
-     * top-level directory is mode 0555 in meta.db) reject `rm` with EACCES
-     * without needing any special case in fakefs. */
-    int err = path_normalize(at, path_raw, path, N_SYMLINK_NOFOLLOW | N_PARENT_DIR_WRITE);
+     * on the parent directory. */
+    int err = path_normalize_entry(at, path_raw, path, N_SYMLINK_NOFOLLOW, _EISDIR);
     if (err < 0)
         return err;
     struct mount *mount = find_mount_and_trim_path(path);
@@ -200,11 +217,11 @@ int generic_renameat(struct fd *src_at, const char *src_raw, struct fd *dst_at, 
     char src[MAX_PATH];
     /* Rename removes the src from its parent directory, so we also need
      * write permission on src's parent — not just dst's. */
-    int err = path_normalize(src_at, src_raw, src, N_SYMLINK_NOFOLLOW | N_PARENT_DIR_WRITE);
+    int err = path_normalize_entry(src_at, src_raw, src, N_SYMLINK_NOFOLLOW, _EBUSY);
     if (err < 0)
         return err;
     char dst[MAX_PATH];
-    err = path_normalize(dst_at, dst_raw, dst, N_SYMLINK_NOFOLLOW | N_PARENT_DIR_WRITE);
+    err = path_normalize_entry(dst_at, dst_raw, dst, N_SYMLINK_NOFOLLOW, _EBUSY);
     if (err < 0)
         return err;
     if (contains_mount_point(src))
@@ -224,7 +241,7 @@ int generic_renameat(struct fd *src_at, const char *src_raw, struct fd *dst_at, 
 
 int generic_symlinkat(const char *target, struct fd *at, const char *link_raw) {
     char link[MAX_PATH];
-    int err = path_normalize(at, link_raw, link, N_SYMLINK_NOFOLLOW | N_PARENT_DIR_WRITE);
+    int err = path_normalize_entry(at, link_raw, link, N_SYMLINK_NOFOLLOW, _EEXIST);
     if (err < 0)
         return err;
     struct mount *mount = find_mount_and_trim_path(link);
@@ -242,7 +259,7 @@ int generic_mknodat(struct fd *at, const char *path_raw, mode_t_ mode, dev_t_ de
         return _EPERM;
 
     char path[MAX_PATH];
-    int err = path_normalize(at, path_raw, path, N_SYMLINK_NOFOLLOW | N_PARENT_DIR_WRITE);
+    int err = path_normalize_entry(at, path_raw, path, N_SYMLINK_NOFOLLOW, _EEXIST);
     if (err < 0)
         return err;
     struct mount *mount = find_mount_and_trim_path(path);
@@ -294,7 +311,7 @@ ssize_t generic_readlinkat(struct fd *at, const char *path_raw, char *buf, size_
 
 int generic_mkdirat(struct fd *at, const char *path_raw, mode_t_ mode) {
     char path[MAX_PATH];
-    int err = path_normalize(at, path_raw, path, N_SYMLINK_FOLLOW | N_PARENT_DIR_WRITE);
+    int err = path_normalize_entry(at, path_raw, path, N_SYMLINK_FOLLOW, _EEXIST);
     if (err < 0)
         return err;
     struct mount *mount = find_mount_and_trim_path(path);
@@ -307,7 +324,7 @@ int generic_mkdirat(struct fd *at, const char *path_raw, mode_t_ mode) {
 
 int generic_rmdirat(struct fd *at, const char *path_raw) {
     char path[MAX_PATH];
-    int err = path_normalize(at, path_raw, path, N_SYMLINK_FOLLOW | N_PARENT_DIR_WRITE);
+    int err = path_normalize_entry(at, path_raw, path, N_SYMLINK_FOLLOW, _EBUSY);
     if (err < 0)
         return err;
     if (contains_mount_point(path))

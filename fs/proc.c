@@ -1,3 +1,5 @@
+#include <stdarg.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
 #include "kernel/calls.h"
@@ -253,6 +255,25 @@ static ssize_t proc_readlink(struct mount *UNUSED(mount), const char *path, char
     return bufsize;
 }
 
+static bool proc_is_magic_link(struct mount *UNUSED(mount), const char *path) {
+    struct proc_entry entry = {0};
+    int err = proc_lookup(path, &entry);
+    bool magic = err == 0 && entry.meta->open_link != NULL;
+    proc_entry_cleanup(&entry);
+    return magic;
+}
+
+static struct fd *proc_open_link(struct mount *UNUSED(mount), const char *path, int flags, int mode) {
+    struct proc_entry entry = {0};
+    int err = proc_lookup(path, &entry);
+    if (err < 0)
+        return ERR_PTR(err);
+    struct fd *fd = entry.meta->open_link != NULL ?
+        entry.meta->open_link(&entry, flags, mode) : ERR_PTR(_EINVAL);
+    proc_entry_cleanup(&entry);
+    return fd;
+}
+
 static int proc_unlink(struct mount *UNUSED(mount), const char *path) {
     struct proc_entry entry = {0};
     int err = proc_lookup(path, &entry);
@@ -299,9 +320,25 @@ void proc_printf(struct proc_data *buf, const char *format, ...) {
 const struct fs_ops procfs = {
     .name = "proc", .magic = 0x9fa0,
     .open = proc_open,
+    .readlink = proc_readlink,
+    .is_magic_link = proc_is_magic_link,
+    .open_link = proc_open_link,
     .getpath = proc_getpath,
     .stat = proc_stat,
     .fstat = proc_fstat,
-    .readlink = proc_readlink,
     .unlink = proc_unlink,
 };
+
+void proc_install_dev_fd_links(void) {
+    static const char *const links[][2] = {
+        {"/proc/self/fd", "/dev/fd"},
+        {"/proc/self/fd/0", "/dev/stdin"},
+        {"/proc/self/fd/1", "/dev/stdout"},
+        {"/proc/self/fd/2", "/dev/stderr"},
+    };
+    for (size_t i = 0; i < sizeof(links) / sizeof(links[0]); i++) {
+        int err = generic_symlinkat(links[i][0], AT_PWD, links[i][1]);
+        if (err < 0 && err != _EEXIST)
+            fprintf(stderr, "init: failed to create symlink %s: %d\n", links[i][1], err);
+    }
+}

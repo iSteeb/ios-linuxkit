@@ -6,12 +6,12 @@ Node crypto; Node 26 is verified. The ML-KEM oracle requires native
 They generate synthetic keys locally and require no credentials.
 
 On an Apple Silicon Mac, build the Darwin ARM64 CLI and point `ROOTFS` at a
-fakefs userland containing `/usr/local/bin/bun` and `/opt/pi`:
+hostfs userland containing `/usr/local/bin/bun` and `/opt/pi`:
 
 ```sh
 export BUILD_DIR=/path/to/darwin-arm64-build
 export ISH_BIN="$BUILD_DIR/ish"
-export ROOTFS=/path/to/bun-fakefs
+export ROOTFS=/path/to/bun-hostfs
 bun test tests/host/arm64-gadget-differential.test.ts \
   tests/host/bun-crypto-oracles.test.ts tests/host/dczva-retry.test.ts \
   tests/host/bun-remove.test.ts

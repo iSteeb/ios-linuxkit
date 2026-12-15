@@ -16,5 +16,5 @@ done
 "${CC:-clang}" -O2 -Wall -Wextra -Werror "${DEFS[@]}" -I. -I"$BUILD_DIR" -pthread \
     tests/arm64/upstream/socket-ownership.c "${WRAPS[@]}" \
     -Wl,--start-group "$BUILD_DIR/libish.a" "$BUILD_DIR/libish_emu.a" \
-    "$BUILD_DIR/libfakefs.a" -Wl,--end-group -lrt -lm -ldl -lsqlite3 -o "$TMP/socket-ownership"
+    -Wl,--end-group -lrt -lm -ldl -o "$TMP/socket-ownership"
 timeout -k 2 20 "$TMP/socket-ownership"

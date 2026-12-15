@@ -10,7 +10,7 @@ Do not use it to confine hostile workloads. Read [SECURITY.md](../SECURITY.md) f
 
 Bind mounts and native offload widen the guest's access:
 
-- a bind mount exposes a selected host-sandbox directory through fakefs;
+- a host folder mounted as a filesystem (`iosfs`) exposes a selected host-sandbox directory;
 - an in-process native handler receives guest-controlled arguments and runs as host code;
 - a spawned native mapping runs a host executable outside instruction emulation.
 
