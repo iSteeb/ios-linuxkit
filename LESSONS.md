@@ -27,6 +27,9 @@
 - Fixtures that mirror `task_run_current` around `cpu_run_to_interrupt` must follow its current locking (cow-store.c): the thread holds no `mem->lock` read lock across a run, and the translation of a miss takes it; `mem_ptr` releases exactly one read hold for an upgrade. [CODE 2026-12-11, kernel/task.c execution_enter]
 
 ## App Store delivery
+- `<sys/sysmacros.h>` does not exist on Apple: include it under `#ifdef __linux__` (major()/minor() live in sys/types.h there), as fs/dev.h does. 2.7.12's archive failed on it; the Linux build cannot catch a missing Apple header. [CODE 2026-12-15, tools/hostfs-archive.c]
+- When the external-group step 404s on `POST /betaGroups/{id}/relationships/builds` right after a build turns VALID, link from the build (`POST /builds/{id}/relationships/betaGroups`), then `POST /betaAppReviewSubmissions`; the script does that since 7ce3620b. Before re-tagging a failed release, build the Release simulator target on the Mac (`ssh_bash host=isuck`, 17 s incremental) and run the hostfs fixture and a fresh-install launch there: both of this session's failures were Apple-only. [TOOL 2026-12-15]
+- A fresh-install simulator probe: write the probe script into the app container's `Documents/Filesystems/default/root/`, `xcrun simctl spawn <udid> defaults write dev.isteeb.linuxkit "Boot Command" -array /bin/sh /root/probe.sh`, launch, read the probe file back from the container; end the script with `exec /sbin/init` so the app keeps running. [TOOL 2026-12-15]
 - ITMS-90683 keys off the APIs the binary links, not off what Info.plist declares: removing a usage-description string while code still references the API (`requestAlwaysAuthorization` in app/LocationDevice.m, after 2.7.7) draws the warning on the next upload. Remove the code path or the string, never only the string; PRIVACY.md's permissions paragraph is the source of truth for which. [TOOL 2026-12-11, build 864]
 
 ## iOS code without Xcode
