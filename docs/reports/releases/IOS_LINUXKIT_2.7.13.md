@@ -1,4 +1,4 @@
-# ios-linuxkit 2.7.12 — 15 December 2026
+# ios-linuxkit 2.7.13 — 15 December 2026
 
 ## Changes
 
@@ -43,10 +43,12 @@
 
 ## Known limitations
 
-- Verified with the Linux command line on the gates that exercise the
-  filesystem, process substitution and the root-path operations (hostfs
-  fixture 131/131; 51 local-copy modes on both filesystems); this build was
-  not run in the iOS simulator or on a physical device before release. On a
-  phone, check: a script that uses `mktemp -d` or `<( )` in bash; a package
-  install; the Files app showing the filesystem; a folder mounted from
-  another app; leaving the app during a build and coming back.
+- Verified on a fresh install in the iOS simulator (iPhone 18 Pro, iOS 27.0:
+  the filesystem imports and boots, the root-path operations and a pipe on
+  `/dev/stdin` work, the app keeps running), with bash process substitution
+  through the Mac command-line build, and on the Linux command line gates
+  (hostfs fixture 131/131; 51 local-copy modes on both filesystems). Not run
+  on a physical device before release. On a phone, check: a script that uses
+  `mktemp -d` or `<( )` in bash; a package install over 2.7.11; the Files app
+  showing the filesystem; a folder mounted from another app; leaving the app
+  during a build and coming back.

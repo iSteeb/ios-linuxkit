@@ -1,8 +1,9 @@
 # Versioning and releases
 
-The current ARM64 app version is **2.7.12**, with Apple build-number floor **850**; the TestFlight pipeline adds its run number.
-[Release notes](reports/releases/IOS_LINUXKIT_2.7.12.md) describe the changes and
-known limitations.
+The current ARM64 app version is **2.7.13**, with Apple build-number floor **850**; the TestFlight pipeline adds its run number.
+[Release notes](reports/releases/IOS_LINUXKIT_2.7.13.md) describe the changes and
+known limitations. 2.7.12 was tagged but never uploaded: its archive failed on
+a header that Apple's SDK does not have.
 
 ## Version settings
 
